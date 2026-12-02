@@ -118,7 +118,7 @@ CHANGELOG_TOP=$(sed -n 's/^## \[\{0,1\}\([0-9][0-9.]*\)\]\{0,1\}.*$/\1/p' CHANGE
 assert_eq "CHANGELOG 最新条目等于当前版本" "$PLIST_VERSION" "$CHANGELOG_TOP"
 
 assert_contains "README 有 latest 直链" README.md \
-  "https://github.com/jixuan-skylake/AIQuotaBar/releases/latest/download/$SCRIPT_DMG"
+  "https://github.com/jixuan-skylake/TokenViewer/releases/latest/download/$SCRIPT_DMG"
 assert_contains "README 写了当前版本" README.md "$PLIST_VERSION"
 assert_contains "README 指向更新记录" README.md "CHANGELOG.md"
 assert_contains "RELEASING 使用同一资产名" RELEASING.md "$SCRIPT_DMG"
