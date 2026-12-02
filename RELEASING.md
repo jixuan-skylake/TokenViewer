@@ -84,8 +84,8 @@ hdiutil verify <下载回来的 dmg>       # 必须通过
 
 确认这两个入口都真的可用：
 
-- Release 页面：`https://github.com/jixuan-skylake/AIQuotaBar/releases/latest`
-- 直链：`https://github.com/jixuan-skylake/AIQuotaBar/releases/latest/download/AIQuotaBar-macOS-arm64.dmg`
+- Release 页面：`https://github.com/jixuan-skylake/TokenViewer/releases/latest`
+- 直链：`https://github.com/jixuan-skylake/TokenViewer/releases/latest/download/AIQuotaBar-macOS-arm64.dmg`
 
 仓库 homepage 指向 latest Release 页面；仓库简介继续描述产品本身。
 

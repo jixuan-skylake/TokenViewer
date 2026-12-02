@@ -487,7 +487,7 @@ AIQuotaBar $PLIST_VERSION (build $PLIST_BUILD) — Apple Silicon / arm64
 许可与声明
   MIT 许可，全文见 AIQuotaBar.app 内的 Contents/Resources/LICENSE。
   第三方非官方工具，与 OpenAI、Anthropic、Google 没有任何隶属、赞助或背书关系。
-  项目主页：https://github.com/jixuan-skylake/AIQuotaBar
+  项目主页：https://github.com/jixuan-skylake/TokenViewer
 NOTE
 }
 
