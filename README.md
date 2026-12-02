@@ -1,6 +1,6 @@
-# AIQuotaBar
+# TokenViewer
 
-AIQuotaBar 是一个原生 macOS 状态栏应用，用来查看 Codex 和 Claude 的**网页订阅额度**，以及 Codex / Claude Code 的**本机 token 统计**。它常驻菜单栏，默认用双行小字显示 `A`（Claude）和 `C`（Codex）的剩余额度，点击后展开可视化面板。
+TokenViewer（原 AIQuotaBar）是一个原生 macOS 状态栏应用，用来查看 Codex 和 Claude 的**网页订阅额度**，以及 Codex / Claude Code 的**本机 token 统计**。它常驻菜单栏，默认用双行小字显示 `A`（Claude）和 `C`（Codex）的剩余额度，点击后展开可视化面板。
 
 它不是 OpenAI / Anthropic 的官方产品，也不隶属于两家公司；见文末[免责声明](#免责声明)。
 
@@ -10,11 +10,11 @@ AIQuotaBar 是一个原生 macOS 状态栏应用，用来查看 Codex 和 Claude
 
 ## 下载最新版（Apple Silicon）
 
-**[⬇ 下载 AIQuotaBar-macOS-arm64.dmg](https://github.com/jixuan-skylake/AIQuotaBar/releases/latest/download/AIQuotaBar-macOS-arm64.dmg)** —— 当前版本 **0.2.18**（build 20）
+**[⬇ 下载 AIQuotaBar-macOS-arm64.dmg](https://github.com/jixuan-skylake/TokenViewer/releases/latest/download/AIQuotaBar-macOS-arm64.dmg)** —— 当前公开版本 **0.2.18**（build 20，安装包沿用原名）
 
 - 适用于 **Apple Silicon（arm64）** 的 Mac，需要 **macOS 13.0 或更高版本**。
 - **没有提供、也没有测试 Intel 或 Universal 版本。**
-- 也可以直接去 [Releases 页面](https://github.com/jixuan-skylake/AIQuotaBar/releases/latest) 看全部资产与校验值。
+- 也可以直接去 [Releases 页面](https://github.com/jixuan-skylake/TokenViewer/releases/latest) 看全部资产与校验值。
 
 ### 安装步骤
 
