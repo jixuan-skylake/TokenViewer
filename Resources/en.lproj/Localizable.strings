@@ -282,11 +282,11 @@
 "settings.moveDown" = "Move Quota Card Down";
 "settings.moveUp" = "Move Quota Card Up";
 "settings.openConfig" = "Open Configuration";
-"settings.powerSaving" = "Power saving (pause during sleep or display sleep; at least 10 min in Low Power Mode)";
+"settings.powerSaving" = "Power saving (pause on sleep/display off; low power: 10 min minimum)";
 "settings.quotaOrder" = "Quota Card Order";
 "settings.railShow" = "Show Floating Bar";
 "settings.railSize" = "Floating Bar Text Size";
-"settings.railWeight" = "Floating Bar Ring Weight";
+"settings.railWeight" = "Ring Thickness";
 "settings.readDetails" = "Read Diagnostics…";
 "settings.refreshPower" = "Refresh & Power";
 "settings.reset" = "Reset";
