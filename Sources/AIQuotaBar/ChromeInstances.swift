@@ -360,7 +360,7 @@ struct ChromeInstanceDecision {
         case .selected, .notRunning:
             return []
         case .onlyAutomation:
-            var lines = ["检测到的 Google Chrome 都是自动化/测试实例，AIQuotaBar 不会向它们发送任何事件:"]
+            var lines = ["检测到的 Google Chrome 都是自动化/测试实例，\(appName) 不会向它们发送任何事件:"]
             for report in reports {
                 if case .automation(let markers) = report.classification {
                     lines.append("PID \(report.pid): \(markers.joined(separator: ", "))")
@@ -371,10 +371,10 @@ struct ChromeInstanceDecision {
         case .multipleNormal(let pids):
             return [
                 "检测到 \(pids.count) 个普通 Google Chrome 主进程，无法确定读取哪一个: PID \(pids.map(String.init).joined(separator: ", "))",
-                "AIQuotaBar 不会猜测目标。请只保留一个普通 Chrome 实例，关闭多余实例后点「立即刷新」。"
+                "\(appName) 不会猜测目标。请只保留一个普通 Chrome 实例，关闭多余实例后点「立即刷新」。"
             ]
         case .unverifiable:
-            var lines = ["有 Google Chrome 进程无法确认是否为自动化实例或身份不完整，AIQuotaBar 不会猜测目标:"]
+            var lines = ["有 Google Chrome 进程无法确认是否为自动化实例或身份不完整，\(appName) 不会猜测目标:"]
             for report in reports {
                 if case .uncertain(let reason) = report.classification {
                     lines.append("PID \(report.pid): \(reason)")

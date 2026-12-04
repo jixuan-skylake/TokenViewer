@@ -1,13 +1,13 @@
 #!/bin/zsh
-# 从当前工作树构建公开发布用的 AIQuotaBar DMG（Apple Silicon / arm64）。
+# 从干净提交构建 TokenViewer v1.0.0（Apple Silicon / arm64）；保留旧下载资产名。
 #
 # 用法：
-#   ./Scripts/build-release.sh [--check] [--output <目录>] [--allow-dirty]
+#   ./Scripts/build-release.sh [--check] [--output <目录>] [--layout-python <绝对路径>]
 #   ./Scripts/build-release.sh --help
 #
 #   --check        只做前置校验就退出：不构建、不打包、不挂载、不写任何产物
 #   --output <目录> 产物输出目录，默认 dist（已被 .gitignore 忽略）
-#   --allow-dirty  允许在有未提交改动的工作树上构建（产物信息里会标记 dirty）
+#   --allow-dirty  仅用于 --check 诊断，不允许生成公开产物
 #
 # 刻意**没有** --force：公开产物永不覆盖。三个输出叶子（DMG、SHA256SUMS、build-info）
 # 任何一个已经存在就直接拒绝，请换一个空的 --output 目录，或自己先移走旧产物。
@@ -15,8 +15,7 @@
 # 退出码：
 #   0   成功，或 --check 通过
 #   64  用法错误
-#   66  前置条件不满足（不在仓库顶层、缺工具、宿主不是 arm64、来源不是有效 Git 提交、
-#       版本不一致、输出目录不可用、工作树脏且未加 --allow-dirty）
+#   66  前置条件不满足（Git 来源、架构、版本、工作树、清单、布局环境或输出目录）
 #   69  输出叶子已被占用（已存在，或是符号链接 / 目录 / 特殊文件）
 #   70  构建、打包或校验失败
 #
@@ -47,7 +46,13 @@ readonly SWIFT_TARGET="arm64-apple-macos${TARGET_MIN_MACOS}"
 readonly DMG_BASENAME='AIQuotaBar-macOS-arm64.dmg'
 readonly SUMS_BASENAME='SHA256SUMS'
 readonly INFO_BASENAME="${DMG_BASENAME:r}.build-info.txt"
-readonly VOLNAME='AIQuotaBar'
+readonly RELEASE_VERSION='1.0.0'
+readonly INTERNAL_APP='AIQuotaBar.app'
+readonly DISPLAY_APP='TokenViewer.app'
+readonly EXECUTABLE_REL='Contents/MacOS/AIQuotaBar'
+readonly VOLNAME='TokenViewer Installer'
+readonly BACKGROUND='.installer-guide.png'
+readonly BUNDLE_POLICY='Scripts/release-bundle.manifest'
 # 公开包一律 ad-hoc 签名。显式传给 make，不让调用者环境里的 CODESIGN_IDENTITY 被
 # Makefile 的 ?= 继承进来 —— 否则第一次 make 签名就可能去访问个人证书。
 readonly ADHOC_IDENTITY='-'
@@ -75,28 +80,18 @@ typeset -ga COMMITTED=()
 # 它一定是本轮 O_CREAT|O_EXCL 创建出来的路径，所以绝不会误删既存文件或链接。
 typeset -g PENDING_LEAF=''
 
-# app bundle 允许出现的全部路径。多一个少一个都算打包失败 —— 这是防止日志、缓存、
-# 任务书、证书、.git 之类的东西混进公开包的最后一道闸。
-readonly -a BUNDLE_WHITELIST=(
-  'Contents/Info.plist'
-  'Contents/MacOS/AIQuotaBar'
-  'Contents/Resources/AIQuotaBar.icns'
-  'Contents/Resources/LICENSE'
-  'Contents/Resources/README.md'
-  'Contents/Resources/Scripts/generate-app-icon.swift'
-  'Contents/Resources/Scripts/install-launch-agent.sh'
-  'Contents/_CodeSignature/CodeResources'
-)
-# DMG 根目录允许出现的条目：app、指向 /Applications 的普通快捷方式、一份安装说明。
-readonly -a DMG_ROOT_WHITELIST=('AIQuotaBar.app' 'Applications' 'INSTALL.txt')
-# HFS+ 卷自带的元数据条目。允许存在，但会被显式列出，不静默忽略。
-readonly -a VOLUME_METADATA=('.fseventsd' '.Trashes' '.DS_Store' '.background' '.VolumeIcon.icns')
+# BUNDLE_POLICY 契约：由维护者批准并和 v1.0.0 源码一起提交；不能从构建结果自动生成。
+# 每行 D|Contents/...（目录，含 Contents）或 F|Contents/...（普通文件），相对 app 根；
+# ASCII 路径、无空行/重复/链接；包含所有目录、签名资源和普通文件。顺序不影响比对。
+# 没有该文件时仅能做 --check，不能实际构建、打包或输出资产。
+readonly -a DMG_ROOT_WHITELIST=('TokenViewer.app' 'Applications' 'INSTALL.txt' '.installer-guide.png' '.DS_Store')
 
 usage() {
-  print -r -- "用法: $SCRIPT_NAME [--check] [--output <目录>] [--allow-dirty]"
+  print -r -- "用法: $SCRIPT_NAME [--check] [--output <目录>] [--layout-python <绝对路径>] [--allow-dirty]"
   print -r -- "  --check        只做前置校验就退出，不构建、不打包、不写产物"
   print -r -- "  --output <目录> 产物输出目录，默认 dist"
-  print -r -- "  --allow-dirty  允许在有未提交改动的工作树上构建"
+  print -r -- "  --layout-python <绝对路径> 已备好 ds-store 1.3.3 与 mac-alias 的 Python；不下载依赖"
+  print -r -- "  --allow-dirty  仅用于 --check 诊断，不能生成公开产物"
   print -r -- "  （没有 --force：产物永不覆盖，请换一个空的输出目录）"
 }
 
@@ -110,8 +105,9 @@ die() {
 say() { print -r -- "==> $*"; }
 
 # ── 参数 ──────────────────────────────────────────────────────────────────────
-typeset -i check_only=0 allow_dirty=0 commit_probe=0
+typeset -i check_only=0 allow_dirty=0 commit_probe=0 show_help=0
 output_dir='dist'
+layout_python=''
 probe_src=''
 probe_dst=''
 
@@ -119,6 +115,11 @@ while (( $# )); do
   case $1 in
     --check)       check_only=1 ;;
     --allow-dirty) allow_dirty=1 ;;
+    --layout-python)
+      shift
+      (( $# )) || die "$EX_USAGE" "--layout-python 后面缺路径。"
+      layout_python=$1
+      ;;
     # 自检用的提交探针：对单个路径执行与正式产物落地**完全相同**的提交语义
     # （commit_artifact）后退出。它存在的唯一理由是让「最终那一步到底会不会覆盖、
     # 会不会沿链接、会不会把目录当容器」可以被确定性回归，而不必去赌一个微秒级的
@@ -137,11 +138,21 @@ while (( $# )); do
       (( $# )) || { usage >&2; die "$EX_USAGE" "--output 后面缺目录。"; }
       output_dir=$1
       ;;
-    --help|-h)     usage; exit 0 ;;
+    --help|-h)     show_help=1 ;;
     *)             usage >&2; die "$EX_USAGE" "未知参数：$1" ;;
   esac
   shift
 done
+
+# Validate modes before dispatch: the probe writes and must never take
+# precedence over --check, including when help appears in the argument list.
+if (( check_only && commit_probe )); then
+  die "$EX_USAGE" "--check 与 --commit-probe 不能同时使用"
+fi
+if (( show_help )); then
+  usage
+  exit 0
+fi
 
 # ── 输出叶子校验 ───────────────────────────────────────────────────────────────
 # 一个产物叶子只有「完全不存在」才可用。
@@ -213,7 +224,7 @@ validate_git_source() {
     || die "$EX_PRECONDITION" "仓库没有有效的 HEAD 提交，拒绝构建公开包。"
 
   local status_out
-  if ! status_out=$(git status --porcelain 2>/dev/null); then
+  if ! status_out=$(git --no-optional-locks status --porcelain 2>/dev/null); then
     die "$EX_PRECONDITION" "git status 查询失败，无法确认工作树状态，拒绝构建公开包。"
   fi
 
@@ -236,7 +247,7 @@ validate_environment() {
   done
 
   local t
-  for t in swiftc codesign hdiutil plutil shasum lipo vtool ditto make git; do
+  for t in swiftc codesign hdiutil plutil shasum lipo vtool ditto sips make git; do
     command -v "$t" >/dev/null 2>&1 || die "$EX_PRECONDITION" "缺少必需工具：$t"
   done
 
@@ -264,6 +275,12 @@ validate_environment() {
     || die "$EX_PRECONDITION" "版本不一致：Info.plist=$PLIST_VERSION，main.swift=$swift_version"
   [[ $PLIST_MIN_OS == "$TARGET_MIN_MACOS" ]] \
     || die "$EX_PRECONDITION" "LSMinimumSystemVersion=$PLIST_MIN_OS，与构建目标 $TARGET_MIN_MACOS 不一致"
+  [[ $PLIST_BUILD == <-> && $PLIST_BUILD -gt 0 ]] \
+    || die "$EX_PRECONDITION" "CFBundleVersion 必须是正整数"
+  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' Info.plist) == AIQuotaBar ]] \
+    || die "$EX_PRECONDITION" "CFBundleExecutable 必须是 AIQuotaBar"
+  [[ $(/usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' Info.plist) == TokenViewer ]] \
+    || die "$EX_PRECONDITION" "CFBundleDisplayName 必须是 TokenViewer"
 
   validate_output_target
 
@@ -278,13 +295,36 @@ validate_environment() {
   print -r -- "    dmg         : $DMG_BASENAME"
 }
 
+validate_release_inputs() {
+  [[ $WORKTREE_STATE == clean ]] || die "$EX_PRECONDITION" "生成公开产物必须使用干净提交"
+  [[ $PLIST_VERSION == "$RELEASE_VERSION" ]] || die "$EX_PRECONDITION" "本迁移仅构建 v$RELEASE_VERSION"
+  [[ -f $BUNDLE_POLICY && ! -L $BUNDLE_POLICY ]] \
+    || die "$EX_PRECONDITION" "缺少经批准的 bundle 清单：$BUNDLE_POLICY"
+  git show "$GIT_COMMIT:$BUNDLE_POLICY" | cmp -s - "$BUNDLE_POLICY" \
+    || die "$EX_PRECONDITION" "bundle 清单必须与记录的提交一致"
+  LC_ALL=C awk -F '[|]' '
+    NF != 2 || $1 !~ /^[DF]$/ || $2 !~ /^Contents(\/[A-Za-z0-9_.-]+)*$/ ||
+    $2 ~ /(^|\/)\.{1,2}(\/|$)/ || seen[$2]++ { bad=1 }
+    END { exit (bad || NR == 0) }
+  ' "$BUNDLE_POLICY" || die "$EX_PRECONDITION" "bundle 清单格式无效或路径重复"
+  local required
+  for required in 'D|Contents' 'F|Contents/Info.plist' "F|$EXECUTABLE_REL" \
+      'F|Contents/Resources/LICENSE' 'F|Contents/_CodeSignature/CodeResources'; do
+    grep -qxF -- "$required" "$BUNDLE_POLICY" || die "$EX_PRECONDITION" "bundle 清单缺少 $required"
+  done
+  [[ $layout_python == /* && -f $layout_python && -x $layout_python ]] \
+    || die "$EX_PRECONDITION" "需用 --layout-python 指定已备好的 Python，不下载依赖"
+  [[ -f Resources/InstallerGuide.svg && -f Scripts/generate-installer-layout.py ]] \
+    || die "$EX_PRECONDITION" "缺少 Finder 布局输入"
+}
+
 # ── 清理：只碰自己创建的东西 ────────────────────────────────────────────────────
 TMP_PREFIX="${TMPDIR:-/tmp}/AIQuotaBar-release."
 cleanup() {
   # 参数名刻意不叫 status：zsh 里 `status` 是只读特殊变量（等价于 $?），
   # `local status=...` 会直接报错让整个 cleanup 中途退出，挂载点和 staging 都清不掉。
-  local rc=$1
-  if [[ -n ${MNT:-} ]] && mount | grep -qF " on $MNT "; then
+  local rc=$1 mounts
+  if [[ -n ${MNT:-} ]] && mounts=$(mount) && [[ $mounts == *" on $MNT "* ]]; then
     /usr/bin/hdiutil detach "$MNT" -quiet 2>/dev/null \
       || /usr/bin/hdiutil detach "$MNT" -force -quiet 2>/dev/null || true
   fi
@@ -331,9 +371,10 @@ build_and_test() {
   local before after
   before=$(git status --porcelain)
 
-  make test \
+  env -u MAKEFLAGS -u GNUMAKEFLAGS -u MFLAGS -u MAKEFILES make test \
       BUILD_DIR="$STAGE/build" \
-      SWIFTFLAGS="-target $SWIFT_TARGET" \
+      DIST_DIR="$STAGE/build-dist" \
+      MACOS_ARCH="$TARGET_ARCH" MACOS_MIN_VERSION="$TARGET_MIN_MACOS" \
       CODESIGN_IDENTITY="$ADHOC_IDENTITY" \
       >"$STAGE/make-test.log" 2>&1 \
     || { tail -30 "$STAGE/make-test.log" >&2; die "$EX_FAILED" "make test 失败，完整日志见 $STAGE/make-test.log"; }
@@ -351,7 +392,7 @@ build_and_test() {
 # Info.plist 里的 LSMinimumSystemVersion 只是声明；真正起作用的是 Mach-O 的
 # LC_BUILD_VERSION。这里直接从 load commands 读，避免「声明了 13.0 其实没编进去」。
 verify_binary() {
-  local exe="$STAGE/build/AIQuotaBar.app/Contents/MacOS/AIQuotaBar"
+  local exe="$STAGE/build/$INTERNAL_APP/$EXECUTABLE_REL"
   [[ -f $exe ]] || die "$EX_FAILED" "构建产物里找不到可执行文件"
 
   BIN_ARCHS=$(lipo -archs "$exe")
@@ -361,8 +402,10 @@ verify_binary() {
   local build_version
   build_version=$(vtool -show-build "$exe" 2>/dev/null) \
     || die "$EX_FAILED" "vtool 读不出 load commands"
-  BIN_PLATFORM=$(print -r -- "$build_version" | sed -n 's/^ *platform \(.*\)$/\1/p' | head -1)
-  BIN_MINOS=$(print -r -- "$build_version" | sed -n 's/^ *minos \(.*\)$/\1/p' | head -1)
+  BIN_PLATFORM=$(print -r -- "$build_version" | awk '$1=="platform" {print $2}')
+  BIN_MINOS=$(print -r -- "$build_version" | awk '$1=="minos" {print $2}')
+  [[ $(print -r -- "$build_version" | awk '$1=="cmd" && $2=="LC_BUILD_VERSION" {n++} END {print n+0}') == 1 ]] \
+    || die "$EX_FAILED" "需要唯一 LC_BUILD_VERSION"
   [[ $BIN_PLATFORM == 'MACOS' ]] || die "$EX_FAILED" "平台是 $BIN_PLATFORM，期望 MACOS"
   [[ $BIN_MINOS == "$TARGET_MIN_MACOS" ]] \
     || die "$EX_FAILED" "load commands 里的 minos 是 $BIN_MINOS，期望 $TARGET_MIN_MACOS"
@@ -391,17 +434,39 @@ verify_adhoc_signature() {
 # 列出一棵树的「相对路径 + 类型 + 内容指纹」。普通文件取 SHA256，符号链接只取
 # readlink 目标（不跟随链接读外部内容），目录只记类型。
 tree_manifest() {
-  local root=$1 p rel
-  find "$root" -mindepth 1 | sort | while IFS= read -r p; do
+  local root=$1 mounted=${2:-0} p rel digest target metadata
+  local -a prune=()
+  if (( mounted )); then
+    # Only these two system-owned directories are outside the payload. Layout
+    # metadata (.DS_Store and the background) is not excluded from hashing.
+    for metadata in .fseventsd .Trashes; do
+      p="$root/$metadata"
+      if [[ -e $p || -L $p ]]; then
+        [[ -d $p && ! -L $p ]] || return 1
+        print -r -- "    卷元数据目录：$metadata" >&2
+      fi
+    done
+    prune=( '(' -path "$root/.fseventsd" -o -path "$root/.Trashes" ')' -prune -o )
+  fi
+  find "$root" -mindepth 1 "${prune[@]}" -print0 | while IFS= read -r -d '' p; do
     rel=${p#$root/}
+    [[ $rel != *$'\n'* && $rel != *$'\r'* && $rel != *'|'* ]] || return 1
     if [[ -L $p ]]; then
-      print -r -- "L|$rel|$(readlink "$p")"
+      [[ $rel == Applications ]] || return 1
+      # A suffix preserves a trailing newline in an unexpected link target.
+      target=$(readlink "$p" && printf '.') || return 1
+      [[ $target == $'/Applications\n.' ]] || return 1
+      target=/Applications
+      print -r -- "L|$rel|$target"
     elif [[ -d $p ]]; then
       print -r -- "D|$rel"
+    elif [[ -f $p ]]; then
+      digest=$(file_sha256 "$p") || return 1
+      print -r -- "F|$rel|$digest"
     else
-      print -r -- "F|$rel|$(shasum -a 256 "$p" | awk '{print $1}')"
+      return 1
     fi
-  done
+  done | LC_ALL=C sort
 }
 
 # ── 阶段四：按白名单组装 DMG 载荷 ───────────────────────────────────────────────
@@ -411,42 +476,40 @@ stage_payload() {
   say "组装 DMG 载荷"
   PAYLOAD="$STAGE/payload"
   mkdir -p "$PAYLOAD"
-  ditto "$STAGE/build/AIQuotaBar.app" "$PAYLOAD/AIQuotaBar.app"
+  local app="$PAYLOAD/$DISPLAY_APP"
+  ditto "$STAGE/build/$INTERNAL_APP" "$app"
+  cmp -s Info.plist "$app/Contents/Info.plist" || die "$EX_FAILED" "构建后的 Info.plist 与源码不一致"
 
   # 公开包里应当带上许可全文。
-  ditto LICENSE "$PAYLOAD/AIQuotaBar.app/Contents/Resources/LICENSE"
+  ditto LICENSE "$app/Contents/Resources/LICENSE"
   # Makefile 会把整个 Scripts/ 拷进 bundle；发布脚本本身对终端用户没用，去掉。
-  rm -f "$PAYLOAD/AIQuotaBar.app/Contents/Resources/Scripts/$SCRIPT_NAME"
+  rm -f "$app/Contents/Resources/Scripts/build-release.sh"
 
   # 改过内容，签名必须重做，否则 codesign --verify 会失败。只用 ad-hoc，不碰任何证书。
-  codesign --force --deep --sign "$ADHOC_IDENTITY" "$PAYLOAD/AIQuotaBar.app" >/dev/null 2>&1 \
+  codesign --force --deep --sign "$ADHOC_IDENTITY" "$app" >/dev/null 2>&1 \
     || die "$EX_FAILED" "ad-hoc 重新签名失败"
-  codesign --verify --deep --strict "$PAYLOAD/AIQuotaBar.app" \
+  codesign --verify --deep --strict "$app" \
     || die "$EX_FAILED" "打包前 codesign 严格校验失败"
-  verify_adhoc_signature "$PAYLOAD/AIQuotaBar.app"
+  verify_adhoc_signature "$app"
   say "签名形态：$SIGNATURE_FORM"
 
   # 白名单：bundle 内的文件集合必须与声明完全一致。
-  local -a actual expected
-  actual=("${(@f)$(find "$PAYLOAD/AIQuotaBar.app" \( -type f -o -type l \) -print | sed "s|^$PAYLOAD/AIQuotaBar.app/||" | sort)}")
-  expected=("${(@f)$(print -rl -- "${BUNDLE_WHITELIST[@]}" | sort)}")
-  if [[ "${actual[*]}" != "${expected[*]}" ]]; then
-    print -r -- "bundle 内容与白名单不一致：" >&2
-    diff <(print -rl -- "${expected[@]}") <(print -rl -- "${actual[@]}") >&2 || true
-    die "$EX_FAILED" "白名单校验失败"
-  fi
-  say "bundle 白名单校验通过（${#actual} 个文件）"
+  verify_bundle_policy "$app"
 
   # 普通的拖拽安装布局：一个指向 /Applications 的符号链接 + 一份中文安装说明。
   ln -s /Applications "$PAYLOAD/Applications"
   write_install_note "$PAYLOAD/INSTALL.txt"
+  sips -s format png Resources/InstallerGuide.svg --out "$PAYLOAD/$BACKGROUND" >/dev/null \
+    || die "$EX_FAILED" "生成 Finder 背景失败"
+}
 
-  # DMG 根目录同样核白名单。
-  local -a root_actual root_expected
-  root_actual=("${(@f)$(find "$PAYLOAD" -mindepth 1 -maxdepth 1 | sed "s|^$PAYLOAD/||" | sort)}")
-  root_expected=("${(@f)$(print -rl -- "${DMG_ROOT_WHITELIST[@]}" | sort)}")
-  [[ "${root_actual[*]}" == "${root_expected[*]}" ]] \
-    || die "$EX_FAILED" "DMG 根目录条目与白名单不一致：${root_actual[*]}"
+verify_bundle_policy() {
+  tree_manifest "$1" > "$STAGE/manifest-app.txt" || die "$EX_FAILED" "不能完整读取 bundle 内容"
+  git show "$GIT_COMMIT:$BUNDLE_POLICY" | LC_ALL=C sort > "$STAGE/bundle-expected.txt" \
+    || die "$EX_FAILED" "无法读取批准的 bundle 清单"
+  cut -d '|' -f 1,2 "$STAGE/manifest-app.txt" > "$STAGE/bundle-actual.txt"
+  diff -u "$STAGE/bundle-expected.txt" "$STAGE/bundle-actual.txt" \
+    || die "$EX_FAILED" "bundle 内容与批准清单不一致"
 }
 
 # DMG 里的安装说明。刻意用 ASCII 文件名，避开 HFS+ 的 Unicode 规范化差异；正文中文。
@@ -454,15 +517,15 @@ stage_payload() {
 # 实际提示与可用选项取决于 macOS 版本与设备管理策略。
 write_install_note() {
   cat > "$1" <<NOTE
-AIQuotaBar $PLIST_VERSION (build $PLIST_BUILD) — Apple Silicon / arm64
+TokenViewer $PLIST_VERSION (build $PLIST_BUILD) — Apple Silicon / arm64
 
 安装
-  把 AIQuotaBar 拖到右边的 Applications（应用程序）文件夹。
+  把 TokenViewer 拖到右边的 Applications（应用程序）文件夹。
 
 首次打开
   这个包是本地 ad-hoc 签名、未经 Apple 公证，所以 macOS 可能会阻止打开。
   请先自己确认来源与校验值（见下面「校验下载」），确认没问题之后，打开
-  「系统设置 → 隐私与安全性」，找到针对 AIQuotaBar 的提示，按那里给出的选项处理。
+  「系统设置 → 隐私与安全性」，找到针对 TokenViewer 的提示，按那里给出的选项处理。
   具体提示文案与可用选项取决于你的 macOS 版本与设备管理策略；在某些策略或系统版本
   下，未经公证的 app 可能根本无法打开。Apple 的官方说明：
     https://support.apple.com/en-us/102445
@@ -474,18 +537,12 @@ AIQuotaBar $PLIST_VERSION (build $PLIST_BUILD) — Apple Silicon / arm64
 
 使用前提
   - macOS $TARGET_MIN_MACOS 或更高版本；本包只适用于 Apple Silicon（arm64），未提供也未测试 Intel 版本。
-  - 只支持 Google Chrome。需要在已登录的个人资料里打开并保持这两个额度页：
-      https://chatgpt.com/settings/usage?tab=overview
-      https://claude.ai/new#settings/usage
-  - 在 Chrome 菜单开启「查看 → 开发者 → 允许 Apple 事件中的 JavaScript」。
-  - 首次读取时在系统弹窗里允许 AIQuotaBar 控制 Google Chrome；也可以到
-    「系统设置 → 隐私与安全性 → 自动化」里手动打开。
 
 更新
   这个包没有自动更新。要升级请到项目的 Releases 页面重新下载。
 
 许可与声明
-  MIT 许可，全文见 AIQuotaBar.app 内的 Contents/Resources/LICENSE。
+  MIT 许可，全文见 TokenViewer.app 内的 Contents/Resources/LICENSE。
   第三方非官方工具，与 OpenAI、Anthropic、Google 没有任何隶属、赞助或背书关系。
   项目主页：https://github.com/jixuan-skylake/AIQuotaBar
 NOTE
@@ -496,10 +553,42 @@ NOTE
 # 验证的「半包」。
 make_dmg() {
   say "生成 DMG（先落在 staging）"
+  local writable="$STAGE/layout.dmg"
   STAGE_DMG="$STAGE/$DMG_BASENAME"
+  "$layout_python" -IB -c 'from importlib.metadata import version; import ds_store, mac_alias; raise SystemExit(version("ds-store") != "1.3.3")' \
+    || die "$EX_FAILED" "Finder 布局依赖未预装或 ds-store 版本不是 1.3.3"
+  tree_manifest "$PAYLOAD" > "$STAGE/manifest-payload.txt" || die "$EX_FAILED" "无法生成载荷清单"
   hdiutil create -volname "$VOLNAME" -srcfolder "$PAYLOAD" \
-    -fs HFS+ -format UDZO "$STAGE_DMG" >"$STAGE/hdiutil-create.log" 2>&1 \
+    -fs HFS+ -format UDRW "$writable" >"$STAGE/hdiutil-create.log" 2>&1 \
     || { tail -20 "$STAGE/hdiutil-create.log" >&2; die "$EX_FAILED" "hdiutil create 失败"; }
+  MNT="$STAGE/layout-mnt"
+  mkdir "$MNT"
+  hdiutil attach "$writable" -nobrowse -noautoopen -mountpoint "$MNT" \
+    >"$STAGE/hdiutil-layout-attach.log" 2>&1 || die "$EX_FAILED" "布局卷挂载失败"
+  # The Finder background alias must be generated on this HFS+ volume; when
+  # converted to UDZO, the alias still points at the same volume/file identity.
+  [[ ! -e "$MNT/.DS_Store" && ! -L "$MNT/.DS_Store" ]] || die "$EX_FAILED" "布局卷已含 .DS_Store"
+  "$layout_python" -IB Scripts/generate-installer-layout.py "$MNT/.DS_Store" --background "$MNT/$BACKGROUND" \
+    >"$STAGE/finder-layout.log" 2>&1 || die "$EX_FAILED" "Finder 布局生成失败"
+  [[ -f "$MNT/.DS_Store" && ! -L "$MNT/.DS_Store" && -s "$MNT/.DS_Store" ]] \
+    || die "$EX_FAILED" "缺少 Finder 布局文件"
+  tree_manifest "$MNT" 1 > "$STAGE/manifest-layout.txt" || die "$EX_FAILED" "无法生成布局卷清单"
+  awk -F '[|]' '$2 != ".DS_Store"' "$STAGE/manifest-layout.txt" > "$STAGE/manifest-layout-base.txt"
+  diff -u "$STAGE/manifest-payload.txt" "$STAGE/manifest-layout-base.txt" \
+    || die "$EX_FAILED" "布局卷除 .DS_Store 外必须与载荷完全一致"
+  verify_dmg_root "$STAGE/manifest-layout.txt"
+  hdiutil detach "$MNT" -quiet || die "$EX_FAILED" "布局卷卸载失败"
+  MNT=''
+  hdiutil convert "$writable" -format UDZO -o "$STAGE_DMG" \
+    >"$STAGE/hdiutil-convert.log" 2>&1 || die "$EX_FAILED" "压缩镜像失败"
+}
+
+verify_dmg_root() {
+  local expect actual
+  expect=$(print -rl -- "${DMG_ROOT_WHITELIST[@]}" | LC_ALL=C sort)
+  actual=$(awk -F '[|]' '$2 !~ /\// {print $2}' "$1" | LC_ALL=C sort) \
+    || die "$EX_FAILED" "无法读取镜像根目录清单"
+  [[ $actual == "$expect" ]] || die "$EX_FAILED" "镜像根目录与白名单不一致"
 }
 
 # ── 阶段六：校验 DMG ───────────────────────────────────────────────────────────
@@ -513,46 +602,28 @@ verify_dmg() {
 
   MNT="$STAGE/mnt"
   mkdir -p "$MNT"
-  hdiutil attach "$STAGE_DMG" -readonly -nobrowse -mountpoint "$MNT" \
+  hdiutil attach "$STAGE_DMG" -readonly -nobrowse -noautoopen -mountpoint "$MNT" \
     >"$STAGE/hdiutil-attach.log" 2>&1 \
     || { tail -20 "$STAGE/hdiutil-attach.log" >&2; die "$EX_FAILED" "只读挂载失败"; }
 
-  # 卷级元数据允许存在，但要显式列出来，不静默忽略。
-  local -a extra
-  extra=()
-  local rel
-  while IFS= read -r rel; do
-    [[ -z $rel ]] && continue
-    if (( ${DMG_ROOT_WHITELIST[(Ie)$rel]} == 0 )); then
-      if (( ${VOLUME_METADATA[(Ie)$rel]} )); then
-        extra+=("$rel")
-      else
-        die "$EX_FAILED" "挂载后发现白名单外的条目：$rel"
-      fi
-    fi
-  done < <(find "$MNT" -mindepth 1 -maxdepth 1 | sed "s|^$MNT/||" | sort)
-  if (( ${#extra} )); then
-    print -r -- "    卷元数据（HFS+ 自带，非打包内容）：${extra[*]}"
-  fi
-
   # 逐文件比对：集合、普通文件内容 SHA、符号链接目标。
-  tree_manifest "$PAYLOAD" > "$STAGE/manifest-payload.txt"
-  tree_manifest "$MNT" | grep -vE "^[DFL]\|(${(j:|:)VOLUME_METADATA})(\||/|$)" > "$STAGE/manifest-mount.txt"
-  if ! diff -u "$STAGE/manifest-payload.txt" "$STAGE/manifest-mount.txt" >"$STAGE/manifest-diff.txt"; then
+  tree_manifest "$MNT" 1 > "$STAGE/manifest-mount.txt" || die "$EX_FAILED" "无法生成只读挂载清单"
+  verify_dmg_root "$STAGE/manifest-mount.txt"
+  if ! diff -u "$STAGE/manifest-layout.txt" "$STAGE/manifest-mount.txt" >"$STAGE/manifest-diff.txt"; then
     cat "$STAGE/manifest-diff.txt" >&2
     die "$EX_FAILED" "挂载内容与载荷不一致"
   fi
-  say "挂载内容与载荷逐文件一致（$(grep -c '^F|' "$STAGE/manifest-payload.txt") 个文件、$(grep -c '^L|' "$STAGE/manifest-payload.txt") 个符号链接）"
+  say "挂载内容与签名载荷及 Finder 布局逐文件一致"
 
-  codesign --verify --deep --strict "$MNT/AIQuotaBar.app" \
+  codesign --verify --deep --strict "$MNT/$DISPLAY_APP" \
     || die "$EX_FAILED" "挂载后 codesign 严格校验失败"
-  verify_adhoc_signature "$MNT/AIQuotaBar.app"
+  verify_adhoc_signature "$MNT/$DISPLAY_APP"
 
-  local mounted_exe="$MNT/AIQuotaBar.app/Contents/MacOS/AIQuotaBar"
+  local mounted_exe="$MNT/$DISPLAY_APP/$EXECUTABLE_REL"
   MOUNT_VERSION=$("$mounted_exe" --version 2>&1) \
     || die "$EX_FAILED" "挂载点上 --version 失败"
-  [[ $MOUNT_VERSION == "AIQuotaBar $PLIST_VERSION" ]] \
-    || die "$EX_FAILED" "挂载点上的版本是「$MOUNT_VERSION」，期望「AIQuotaBar $PLIST_VERSION」"
+  [[ $MOUNT_VERSION == "TokenViewer $PLIST_VERSION" ]] \
+    || die "$EX_FAILED" "挂载点上的版本是「$MOUNT_VERSION」，期望「TokenViewer $PLIST_VERSION」"
 
   if "$mounted_exe" --self-test >"$STAGE/mount-selftest.log" 2>&1; then
     MOUNT_SELFTEST=$(grep -E '^结果: ' "$STAGE/mount-selftest.log" | tail -1)
@@ -601,8 +672,9 @@ file_sha256() {
   if ! out=$(shasum -a 256 -- "$1" 2>/dev/null); then
     return 1
   fi
-  [[ -n $out ]] || return 1
-  print -r -- "${out%% *}"
+  local digest=${out%% *}
+  [[ ${#digest} == 64 && $digest != *[^0-9a-f]* ]] || return 1
+  print -r -- "$digest"
 }
 
 # 丢弃本轮自己刚独占创建、但没能完整写入或核验的那个目标文件，然后以 70 退出。
@@ -654,6 +726,11 @@ commit_artifact() {
 
 publish_artifacts() {
   say "写出产物与证据"
+  local head_now status_now
+  head_now=$(git rev-parse --verify HEAD) && status_now=$(git --no-optional-locks status --porcelain) \
+    || die "$EX_FAILED" "无法重新确认提交和工作树"
+  [[ $head_now == "$GIT_COMMIT" && -z $status_now ]] \
+    || die "$EX_FAILED" "准备发布时提交或工作树已变化"
   ( cd "$STAGE" && shasum -a 256 "$DMG_BASENAME" > "$SUMS_BASENAME" )
   DMG_SHA256=$(awk '{print $1}' "$STAGE/$SUMS_BASENAME")
   DMG_BYTES=$(stat -f '%z' "$STAGE_DMG")
@@ -678,7 +755,7 @@ publish_artifacts() {
 # 给维护者 / 复审者的来源证据。不进 DMG，也不随 Release 上传。
 write_build_info() {
   {
-    print -r -- "AIQuotaBar 公开发布包构建信息"
+    print -r -- "TokenViewer 公开发布包构建信息（保留旧下载资产名）"
     print -r -- "generated-at        : $(date -u '+%Y-%m-%dT%H:%M:%SZ') (UTC)"
     print -r -- "source-commit       : $GIT_COMMIT"
     print -r -- "worktree-state      : $WORKTREE_STATE"
@@ -697,10 +774,8 @@ write_build_info() {
     print -r -- "dmg-sha256          : $DMG_SHA256"
     print -r -- "dmg-bytes           : $DMG_BYTES"
     print -r -- ""
-    print -r -- "app bundle 完整文件清单（相对 AIQuotaBar.app/，SHA256）:"
-    ( cd "$PAYLOAD/AIQuotaBar.app" && find . -type f | sort | while IFS= read -r f; do
-        print -r -- "  $(shasum -a 256 "$f" | awk '{print $1}')  ${f#./}"
-      done )
+    print -r -- "只读挂载完整载荷清单（相对卷根，普通文件 SHA256）:"
+    cat "$STAGE/manifest-mount.txt"
   } > "$1"
 }
 
@@ -716,10 +791,13 @@ fi
 validate_environment
 
 if (( check_only )); then
+  [[ -f $BUNDLE_POLICY && ! -L $BUNDLE_POLICY ]] \
+    || say "bundle 清单尚未提供；实际打包保持关闭。"
   say "--check 结束：未构建、未打包、未挂载、未写任何产物。"
   exit 0
 fi
 
+validate_release_inputs
 trap 'cleanup $?' EXIT
 STAGE=$(mktemp -d "${TMP_PREFIX}XXXXXX") || die "$EX_FAILED" "mktemp 失败"
 say "staging: $STAGE"

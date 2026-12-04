@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <title>TokenViewer S3 Pixel Scan app icon</title>
+  <rect x="88" y="88" width="848" height="848" rx="190" fill="#20282a"/>
+  <rect x="90" y="90" width="844" height="844" rx="188" fill="none" stroke="#52605f" stroke-width="4"/>
+  <!-- Geometry matches QuotaMenuGlyph's 18pt S3 mark. -->
+  <g transform="translate(197 197) scale(35)" fill="#f4f9f6" stroke="#f4f9f6" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M10.05 2.15H13.1L15.85 4.9V12.65L12.65 15.85H5L2.2 13.05V11.45" fill="none" stroke-width="1.85"/>
+    <rect x="1.9" y="3.5" width="2.75" height="2.75" rx=".3" stroke="none"/>
+    <rect x="6.1" y="3.5" width="2.75" height="2.75" rx=".3" stroke="none"/>
+    <path d="M5.85 11.6H7.75L9.35 9.2L11 10.55L12.7 8.5" fill="none" stroke-width="1.65"/>
+  </g>
+</svg>

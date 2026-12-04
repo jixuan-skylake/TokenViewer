@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="560" height="290" viewBox="0 0 560 290">
+  <title>Drag TokenViewer to Applications</title>
+  <rect width="560" height="290" fill="#fafcfb"/>
+  <rect x="232" y="86" width="96" height="61" rx="13" fill="#eaf3f2" stroke="#c2d8d4"/>
+  <path d="M261 108h37m-11-9 11 9-11 9" fill="none" stroke="#206b60"
+        stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="280" y="135" text-anchor="middle" font-family="PingFang SC, sans-serif"
+        font-size="12" font-weight="600" fill="#244c49">拖到应用程序</text>
+</svg>

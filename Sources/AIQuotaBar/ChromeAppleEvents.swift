@@ -209,13 +209,13 @@ struct ChromeEventError: Error, LocalizedError, Equatable {
         let message: String
         switch code {
         case -1743:
-            message = "macOS 拒绝了对 Google Chrome 的自动化控制（errAEEventNotPermitted）。请在 系统设置 > 隐私与安全性 > 自动化 中允许 AIQuotaBar 控制 Google Chrome；从终端运行时权限归属于终端应用。"
+            message = "macOS 拒绝了对 Google Chrome 的自动化控制（errAEEventNotPermitted）。请在 系统设置 > 隐私与安全性 > 自动化 中允许 \(appName) 控制 Google Chrome；从终端运行时权限归属于终端应用。"
         case -1744:
             message = "自动化权限需要用户在系统弹窗中确认（errAEEventWouldRequireUserConsent）。"
         case -1712:
             message = "Apple Event 等待 Chrome 回复超时（errAETimeout）。"
         case -600, -609:
-            message = "目标 Chrome 进程不存在或连接已失效（\(code)）；AIQuotaBar 不会启动 Chrome。"
+            message = "目标 Chrome 进程不存在或连接已失效（\(code)）；\(appName) 不会启动 Chrome。"
         case -1728:
             message = "Chrome 中没有这个窗口/标签对象（errAENoSuchObject），可能已关闭或移动。"
         case -1708:

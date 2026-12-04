@@ -6,6 +6,25 @@
 
 版本号沿用应用自身的 `CFBundleShortVersionString`，`build` 对应 `CFBundleVersion`。
 
+## 1.0.0（build 50）：TokenViewer 首个正式版
+
+### 新增
+
+- 可自由摆放或吸附屏幕四边的悬浮条；近边缘时预览落点，松手后才吸附。
+- 按 Agent 查看 7 天或 30 天的本机每日 Token 用量。Claude Code 与符合格式和来源要求的 Codex 记录须分别手动启用；缺失数据不当作零。
+- 可选接入 Kimi Code：查找兼容的本机 CLI，核对路径并确认后查询额度。DeepSeek Harness 提供限定桌面版本的手动钱包凭条预览。
+
+### 变更
+
+- AIQuotaBar 更名为 TokenViewer。常规额度刷新不再通过 Chrome 网页自动读取；菜单可手动检查 GitHub 新版，不会自动下载安装。
+- 首个正式版通过 GitHub Releases 分发，不经 Mac App Store。0.2.18 的公开历史与下载入口保留。
+
+### 已知限制
+
+- 发布包仅面向 Apple Silicon（arm64），部署目标为 macOS 13.0；部署目标不是全版本兼容测试声明。
+- 发行包的签名和公证以 GitHub Release 公布的结果为准。本地 ad-hoc 构建未经 Apple 公证。请使用 Release 的 `SHA256SUMS` 验证下载，不要关闭系统保护。
+- 趋势仅反映可读取的本机记录，不代表账户全部使用量。Kimi Work 会员积分和 DeepSeek Harness 钱包余额不计入 Token 趋势。
+
 ## 0.2.18（build 20）— 首个公开安装包
 
 ### 新增（本轮为公开分发而做）
