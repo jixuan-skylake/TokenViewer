@@ -4,7 +4,10 @@ import Darwin
 import Foundation
 import Security
 
-let appName = "AIQuotaBar"
+let appName = "TokenViewer"
+// Visible branding can change; keep the original disk and lock namespace so
+// this build upgrades the existing installation instead of creating a second.
+private let storageName = "AIQuotaBar"
 /// 0.2.14 / build 16：Chrome 读取改为按已验证 PID 定址的原生 Apple Events（ChromeInstances.swift / ChromeAppleEvents.swift / ChromeQuotaReader.swift）。
 /// 0.2.15 / build 17：只做 Codex 额度页地址适配（`BrowserUsageTargets`）——默认地址改为 `/settings/usage?tab=overview`，
 /// 旧的 `/codex/cloud/settings/analytics` 继续兼容；实例定址、逐事件身份、预算、稳定 ID、解析口径与节能行为都未改动。
@@ -31,7 +34,9 @@ let appName = "AIQuotaBar"
 /// 　  双行 A/C 模式显示 `--`（只显示 Claude / 最低额度两档维持既有的 `AI` / `AI !`），
 /// 　  不再把别的指标的数当成它。Codex 的口径与回退行为一个字符都没改；
 /// 　  网址契约、实例定址、逐事件身份、预算、稳定 ID、reload / 就绪等待与节能行为均未改动。
-let appVersion = "0.2.18"
+/// 0.2.19 / build 21：新增真实展开态图标 U+E027，保留 U+E02A；字段边界与缺值行为不变。
+/// 0.2.20 / build 22：兼容 2026-12-02 实测周标题图标 U+F003，其余字段与权限不变。
+let appVersion = "1.0.0"
 private let keychainService = "AIQuotaBar"
 
 struct AppConfig: Codable {
@@ -124,8 +129,45 @@ struct QuotaCard {
     /// 只有满足新鲜值契约（reload 成功 + 就绪确认 + 读取成功 + 解析到额度）的网页卡片才有值；
     /// AppDelegate 的沿用逻辑只信任它，reload 失败 / 未就绪 / 看门狗 / 身份失效 / 权限失败的卡片永远为 nil。
     let confirmedAt: Date?
+    /// Timestamp of a previously confirmed web result reused after a refresh
+    /// failed. A new passive local receipt is never marked as reused.
+    let reusedAt: Date?
     /// 面板在标题下方额外显示的一行（沿用上次成功值时说明本次失败原因，避免被进度条吞掉）。
     let note: String?
+    /// Local subscription sources never seed or reuse webpage history.
+    let quotaSourceLabel: String?
+    /// A reported Codex credit balance, not dollars or a rate-limit percent.
+    let codexCreditsBalance: Decimal?
+
+    var codexCreditsText: String? {
+        codexCreditsBalance.map { $0.formatted(.number.precision(.fractionLength(0...10))) + " Credits" }
+    }
+
+    /// Presentation only: unknown quota and positive quota rounded to zero
+    /// must not switch units. Keep the original weekly metric for comparisons.
+    var codexCreditsTakeover: Decimal? {
+        guard provider == QuotaRailProvider.codex.key,
+              progress.first(where: { $0.label == CodexStatusMetric.weekly.label })?.percent == 0,
+              let balance = codexCreditsBalance, balance > 0 else { return nil }
+        return balance
+    }
+
+    var codexSupplementalCreditsText: String? {
+        codexCreditsTakeover == nil ? codexCreditsText : nil
+    }
+
+    var codexCompactCreditsText: String? {
+        codexCreditsTakeover.map { balance in
+            if balance < Decimal(sign: .plus, exponent: -2, significand: 1) { return "<0.01" }
+            if balance >= 999_000_000_000_000 { return "999T+" }
+            return balance.formatted(.number.notation(.compactName).precision(.significantDigits(1...3))
+                .locale(Locale(identifier: "en_US_POSIX")))
+        }
+    }
+
+    var displayProvider: String {
+        quotaSourceLabel != nil ? provider.replacingOccurrences(of: " 网页额度", with: " 订阅额度") : provider
+    }
 
     init(
         provider: String,
@@ -136,7 +178,10 @@ struct QuotaCard {
         statusBarHint: String?,
         progress: [QuotaProgress] = [],
         confirmedAt: Date? = nil,
-        note: String? = nil
+        reusedAt: Date? = nil,
+        note: String? = nil,
+        quotaSourceLabel: String? = nil,
+        codexCreditsBalance: Decimal? = nil
     ) {
         self.provider = provider
         self.headline = headline
@@ -146,7 +191,10 @@ struct QuotaCard {
         self.statusBarHint = statusBarHint
         self.progress = progress
         self.confirmedAt = confirmedAt
+        self.reusedAt = reusedAt
         self.note = note
+        self.quotaSourceLabel = quotaSourceLabel
+        self.codexCreditsBalance = codexCreditsBalance
     }
 }
 
@@ -251,6 +299,7 @@ enum ClaudeStatusMetric: String, CaseIterable {
     case currentSession
     case allModels
     case claudeDesign
+    case fable
 
     private static let defaultsKey = "claudeStatusMetric"
 
@@ -271,6 +320,7 @@ enum ClaudeStatusMetric: String, CaseIterable {
         case .currentSession: return "Current session"
         case .allModels: return "All models"
         case .claudeDesign: return "Claude Design"
+        case .fable: return "Fable"
         }
     }
 
@@ -279,6 +329,7 @@ enum ClaudeStatusMetric: String, CaseIterable {
         case .currentSession: return "Claude: Current Session"
         case .allModels: return "Claude: All Models"
         case .claudeDesign: return "Claude: Claude Design"
+        case .fable: return "Claude: Fable（本周）"
         }
     }
 }
@@ -298,6 +349,15 @@ struct Snapshot {
             ?? cards.first { $0.provider == "Codex 网页额度" }?.statusBarHint
     }
 
+    var codexCard: QuotaCard? { cards.first { $0.provider == QuotaRailProvider.codex.key } }
+
+    func codexDisplayHint(metric: CodexStatusMetric, compact: Bool = false) -> String? {
+        if let card = codexCard, card.codexCreditsTakeover != nil {
+            return compact ? card.codexCompactCreditsText.map { $0 + " cr" } : card.codexCreditsText
+        }
+        return codexHint(metric: metric)
+    }
+
     /// 0.2.18：状态栏的 Claude 档位只认**被选中的那一个指标**。这一栏没有数值就返回 nil。
     /// nil 的呈现按各档既有的 UI 行为：**双行 A/C** 档显示 `--`（`makeSplitStatusImage` 里的
     /// `claude ?? "--"`）；「只显示 Claude」与「最低额度」两档维持原样，退回 `AI`（有错误卡片时 `AI !`）。
@@ -309,7 +369,7 @@ struct Snapshot {
     }
 
     func statusTitle(mode: StatusDisplayMode, codexMetric: CodexStatusMetric, claudeMetric: ClaudeStatusMetric) -> String {
-        let codexHint = codexHint(metric: codexMetric)
+        let codexHint = codexDisplayHint(metric: codexMetric)
         let claudeHint = claudeHint(metric: claudeMetric)
 
         switch mode {
@@ -359,14 +419,21 @@ struct Snapshot {
     }
 
     private func lowestHint(codexMetric: CodexStatusMetric, claudeMetric: ClaudeStatusMetric) -> String? {
+        let claudeCard = cards.first { $0.provider == QuotaRailProvider.claude.key }
+        let claudePercent = claudeCard?.progress.first { $0.label == claudeMetric.label }?.clampedPercent
+        let codexPercent = codexCard?.progress.first { $0.label == codexMetric.label }?.clampedPercent
+        // Compare subscription percentages before display rounding. Credits
+        // change the winning Codex label, never the units of this comparison.
         let values = [
-            ("A", claudeHint(metric: claudeMetric)),
-            ("C", codexHint(metric: codexMetric))
-        ].compactMap { label, hint -> (String, String, Double)? in
-            guard let hint, let value = Self.percentValue(from: hint) else { return nil }
+            ("A", claudeHint(metric: claudeMetric), claudePercent),
+            ("C", codexHint(metric: codexMetric), codexPercent)
+        ].compactMap { label, hint, percent -> (String, String, Double)? in
+            guard let hint, let value = percent ?? Self.percentValue(from: hint) else { return nil }
             return (label, hint, value)
         }
-        return values.min { $0.2 < $1.2 }.map { "\($0.0) \($0.1)" }
+        guard let lowest = values.min(by: { $0.2 < $1.2 }) else { return nil }
+        let value = lowest.0 == "C" ? codexDisplayHint(metric: codexMetric) ?? lowest.1 : lowest.1
+        return "\(lowest.0) \(value)"
     }
 
     private func hint(provider: String, label: String) -> String? {
@@ -469,9 +536,11 @@ enum Formatters {
     }
 }
 
-enum VisualizationStyle: String {
+enum VisualizationStyle: String, CaseIterable {
     case bars
     case rings
+    case segments
+    case ruler
 
     private static let defaultsKey = "visualizationStyle"
 
@@ -491,6 +560,8 @@ enum VisualizationStyle: String {
         switch self {
         case .bars: return "长条"
         case .rings: return "圆环"
+        case .segments: return "分段刻度"
+        case .ruler: return "标尺"
         }
     }
 }
@@ -735,7 +806,7 @@ final class ConfigStore {
     init() {
         let fm = FileManager.default
         let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-            .appendingPathComponent(appName, isDirectory: true)
+            .appendingPathComponent(storageName, isDirectory: true)
         applicationSupportURL = support
 
         if let override = ProcessInfo.processInfo.environment["AIQUOTABAR_CONFIG"], !override.isEmpty {
@@ -814,10 +885,12 @@ enum Shell {
     /// 并发排空 stdout/stderr，再等待子进程退出。
     /// 旧实现先 waitUntilExit() 再读管道，输出超过管道缓冲(64KB)时子进程会阻塞在 write，父进程阻塞在 wait，形成死锁。
     /// `timeout` 为可选看门狗（一次性 asyncAfter，不是轮询），超时后 SIGTERM 子进程，避免刷新任务永久挂起。
-    static func run(_ executable: String, arguments: [String], timeout: TimeInterval? = nil) throws -> String {
+    static func run(_ executable: String, arguments: [String], timeout: TimeInterval? = nil,
+                    environment: [String: String]? = nil) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: executable)
         process.arguments = arguments
+        if let environment { process.environment = environment }
 
         let stdout = Pipe()
         let stderr = Pipe()
@@ -873,7 +946,7 @@ enum Shell {
         return output
     }
 
-    private final class TimeoutFlag {
+    fileprivate final class TimeoutFlag: @unchecked Sendable {
         private let lock = NSLock()
         private var flag = false
         func set() {
@@ -1389,7 +1462,7 @@ final class ClaudeCodeUsageStore {
         }
         guard let support = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(appName, isDirectory: true) else {
+            .appendingPathComponent(storageName, isDirectory: true) else {
             return (nil, false)
         }
         return (support.appendingPathComponent("claude-usage-cache.json"), true)
@@ -1783,21 +1856,29 @@ final class ClaudeCodeUsageStore {
 
 final class QuotaCollector {
     let config: AppConfig
+    let claudeMetric: ClaudeStatusMetric
 
-    init(config: AppConfig) {
+    init(config: AppConfig, claudeMetric: ClaudeStatusMetric = .allModels) {
         self.config = config
+        self.claudeMetric = claudeMetric
     }
 
+    /// The production collector is local-only. Old browser settings in
+    /// config files or preferences cannot select another transport.
     func collect() async -> Snapshot {
         async let codex = codexLocalUsageCard()
         async let claudeCode = claudeCodeLocalUsageCard()
-        async let browser = chromeBrowserUsageCards()
-
-        let browserResult = await browser
-        var cards = browserResult.cards
+        async let localCodex = LocalQuota.readCodex()
+        async let localClaude = LocalQuota.readClaude(metric: claudeMetric)
+        let (codexQuota, claudeQuota) = await (localCodex, localClaude)
+        var cards = LocalQuota.chooseCards(codex: codexQuota, claude: claudeQuota, web: [],
+                                           targets: [], metric: claudeMetric)
         cards.append(await codex)
         cards.append(await claudeCode)
-        return Snapshot(updatedAt: Date(), cards: cards, diagnosticsLines: browserResult.diagnostics)
+        return Snapshot(updatedAt: Date(), cards: cards, diagnosticsLines: [
+            "本机 Codex：\(codexQuota == nil ? "不可用" : "已返回")",
+            "本机 Claude：\(claudeQuota == nil ? "无合格的近期上报" : "被动上报，可能滞后")"
+        ])
     }
 
     private func openAICostsCard() async -> QuotaCard {
@@ -2176,16 +2257,6 @@ final class QuotaCollector {
         )
     }
 
-    /// 网页额度：每次刷新重新发现 Chrome 实例 → 只向选中的已验证 PID 发送 Apple Events → 逐阶段报告 → 卡片。
-    /// 实例选择失败 / 权限拒绝 / JS 关闭 / 超时都会以各自的原因进入卡片，页面为空时由 AppDelegate 沿用上次成功额度。
-    private func chromeBrowserUsageCards() async -> (cards: [QuotaCard], diagnostics: [String]) {
-        guard config.sources.chromeBrowserUsage ?? true else {
-            return ([], [])
-        }
-        let outcome = ChromeQuotaReadService.run(options: ChromeReadOptions.from(config: config))
-        return (ChromeCardBuilder.cards(from: outcome), outcome.diagnosticLines)
-    }
-
     static func sumOpenAICosts(_ json: Any) -> Double {
         guard let root = json as? [String: Any],
               let data = root["data"] as? [[String: Any]] else {
@@ -2481,6 +2552,7 @@ enum BrowserUsageParser {
     static let claudeSections: [(label: String, titles: [String])] = [
         ("Current session", ["Current session", "当前会话"]),
         ("All models", ["All models", "本周", "每周限额 · 所有模型"]),
+        ("Fable", ["Fable", "本周 Fable", "This week Fable", "Weekly limit · Fable"]),
         ("Claude Design", ["Claude Design"])
     ]
 
@@ -2510,13 +2582,15 @@ enum BrowserUsageParser {
     /// 完整精确标题「每周限额 · 所有模型」之后那一行只有这一个码位，两个 Claude 标签一致
     /// （证据 dist/CLAUDE-LAYOUT-FIX-R1-RESULT-20261026.md）。初稿的白名单里没有它，
     /// 所以真实页上这一栏只有标题、没有数值 —— 这是正式整改 1/3 要修的那一条。
-    /// 其余四个是明确的展示箭头，属于**有限兼容**：它们没有实测证据，只是常见写法，留着不花代价。
+    /// 2026-10-27 实测展开态「本周」后的单字符为 U+E027；随后是重置字段与已用百分比。
+    /// 0.2.19 仅追加该码位，修复标题存在但周数值缺失。其余四个展示箭头属于未实测的有限兼容。
+    /// 2026-12-02 真实周标题按钮换为 aria-hidden 图标 U+F003（CSS 旋转控制方向）。
+    /// 0.2.20 仅追加该字面量；仍不跨过未知文本、相邻栏目或第二个图标。
     /// 整条是**逐个登记的字面量白名单**，不是「略过一个字符」，也不是「略过私用区」：
     /// 没有码位区间、没有任意单字符通配，所以未登记的字符（相邻私用区码位、未知正文、
     /// 负号 `-` / `−`、顿号、句号、ASCII 字母…）一律让整条字段不成立 —— 宁缺勿错。
-    /// 位置也只有这一处：别的槽位上出现这些字符同样不成立。另一折叠状态若用别的私用区字符，
-    /// 本轮不推断、不预登记，等实测到再加一项。
-    static let claudeDisclosureMarkers: [String] = ["\u{e02a}", ">", "›", "⌄", "▾"]
+    /// 位置也只有这一处：别的槽位或连续两个图标均不成立。其他私用区字符仍须实测后逐个登记。
+    static let claudeDisclosureMarkers: [String] = ["\u{e02a}", "\u{e027}", "\u{f003}", ">", "›", "⌄", "▾"]
 
     /// 图标字符进正则时一律写成 `\uXXXX` 转义文本，理由与 `characterClass` 完全一致：
     /// 私用区 / 不可见字符直接写进源码既不可读，也会跟着探针脚本原样穿过 Apple Event；
@@ -2533,8 +2607,7 @@ enum BrowserUsageParser {
     /// 必须是**完整字面量**：不是前缀、不是通配，也不允许在它前后夹别的正文，所以未知说明行、
     /// 未知栏目标题（`其他额度`）、拆到上一行的负号（`-`）都跨不过去。
     /// 整条白名单目前只有一项来自截图逐字（「当前会话」下面那句），外加同一句的旧英文文案。
-    /// 「本周 Fable」自己的说明（`Fable 的单独每周限额 · 星期一`）故意**不**登记：Fable 不是指标，
-    /// 不需要跨过它的说明去取值，少一条就少一个可被跨越的位置。
+    /// Fable 的比例说明不属于这里；只允许在 Fable 这一栏出现。
     /// 页面以后新增说明文案时，把文案原文加进这里即可；在那之前该栏是缺值，不会取到错的数。
     static let claudeDescriptionFields: [String] = [
         // 新中文页「当前会话」的说明（2026-10-11 截图逐字）。
@@ -2605,9 +2678,18 @@ enum BrowserUsageParser {
     ///   - 槽位是定长的，所以不存在「多给几行就能跨过去」—— 想跨新文案只能把它登记成已知字段。
     /// 字段结束约束 `(?![ ]*[^ \n])` 要求整条匹配（含可选重置）之后本行只剩空白，
     /// 与开头「标题必须是完整字段」是同一个要求的两端。
-    private static func claudeUsedPattern(titles: [String]) -> String {
+    private static func claudeUsedPattern(titles: [String], fable: Bool = false) -> String {
         let labels = titles.map(claudeTitleLiteral).joined(separator: "|")
-        let descriptions = claudeDescriptionFields.map(asciiCaseInsensitive).joined(separator: "|")
+        let descriptions: String
+        if fable {
+            // The cap ("up to 50% of your weekly limit") is policy copy,
+            // not observed usage. It cannot match the separate used slot.
+            let allowance = #"(?:100|[0-9]{1,2})(?:\.[0-9]+)?"#
+            descriptions = "(?:Fable 的单独每周限额(?:\(claudeBlank)·)?"
+                + "|最多(?:可使用您|为您)(?:的)?每周限额的\(claudeBlank)\(allowance)\(claudeBlank)%)"
+        } else {
+            descriptions = claudeDescriptionFields.map(asciiCaseInsensitive).joined(separator: "|")
+        }
         // 0.2.18 新增的槽位：标题之后一个可选的图标 / 折叠箭头，同样是定长的白名单字面量。
         let markers = claudeDisclosureMarkers.map(claudeMarkerPattern).joined(separator: "|")
         let blank = claudeBlank
@@ -2645,15 +2727,14 @@ enum BrowserUsageParser {
     static let claudeSectionContracts: [ClaudeSectionContract] = claudeSections.map {
         ClaudeSectionContract(
             label: $0.label,
-            usedPattern: claudeUsedPattern(titles: $0.titles),
+            usedPattern: claudeUsedPattern(titles: $0.titles, fable: $0.label == ClaudeStatusMetric.fable.label),
             titlePattern: claudeTitlePattern(titles: $0.titles)
         )
     }
 
-    /// 就绪探针的口径：任一**指标**栏目读出完整合法数值就算有数据，用的是同一条正则，
-    /// 只把标题位置换成全部指标标题的并集。「本周 Fable」不在并集里，
-    /// 所以「只有 Fable 有数值」的页面不算就绪 —— 和解析器一样不会把它当成总周额度。
-    static let claudeReadyPattern = claudeUsedPattern(titles: claudeSections.flatMap { $0.titles })
+    /// Readiness combines the complete per-metric contracts so the Fable
+    /// description is never accepted as an intermediate field for All models.
+    static let claudeReadyPattern = "(?:" + claudeSectionContracts.map(\.usedPattern).joined(separator: "|") + ")"
 
     /// Claude 用量解析。每个栏目独立匹配自己的完整字段；解析不出就留空，绝不跨栏目取数、不编造数值。
     static func parseClaude(lines: [String]) -> [ClaudeMetric] {
@@ -2725,7 +2806,7 @@ enum SnapshotRenderer {
         lines.append("")
 
         for card in snapshot.cards {
-            lines.append("\(card.status.menuPrefix) \(card.provider): \(card.headline)")
+            lines.append("\(card.status.menuPrefix) \(card.displayProvider): \(card.headline)")
             for detail in card.details {
                 lines.append("  - \(detail)")
             }
@@ -2753,7 +2834,7 @@ final class SingleInstanceLock {
     static func acquire() -> SingleInstanceLock? {
         let fm = FileManager.default
         guard let supportURL = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent(appName, isDirectory: true) else {
+            .appendingPathComponent(storageName, isDirectory: true) else {
             return nil
         }
 
@@ -2763,7 +2844,7 @@ final class SingleInstanceLock {
             return nil
         }
 
-        let lockURL = supportURL.appendingPathComponent("\(appName).lock")
+        let lockURL = supportURL.appendingPathComponent("\(storageName).lock")
         let fd = Darwin.open(lockURL.path, O_CREAT | O_RDWR, S_IRUSR | S_IWUSR)
         guard fd >= 0 else {
             return nil
@@ -2797,12 +2878,15 @@ final class QuotaDashboardView: NSView {
     private let style: VisualizationStyle
     private let isRefreshing: Bool
     private let cadenceNote: String?
+    private let drawsBackground: Bool
 
-    init(snapshot: Snapshot?, style: VisualizationStyle, isRefreshing: Bool, cadenceNote: String? = nil) {
+    init(snapshot: Snapshot?, style: VisualizationStyle, isRefreshing: Bool,
+         cadenceNote: String? = nil, drawsBackground: Bool = true) {
         self.snapshot = snapshot
         self.style = style
         self.isRefreshing = isRefreshing
         self.cadenceNote = cadenceNote
+        self.drawsBackground = drawsBackground
         super.init(frame: NSRect(x: 0, y: 0, width: 430, height: Self.preferredHeight(snapshot: snapshot, style: style, isRefreshing: isRefreshing)))
         wantsLayer = true
     }
@@ -2813,11 +2897,20 @@ final class QuotaDashboardView: NSView {
 
     override var isFlipped: Bool { true }
 
+    /// The dashboard paints its own semantic colors, so a live system or
+    /// user override change must invalidate the existing layer contents.
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        needsDisplay = true
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         super.draw(dirtyRect)
 
-        NSColor.windowBackgroundColor.setFill()
-        NSBezierPath(rect: bounds).fill()
+        if drawsBackground {
+            NSColor.windowBackgroundColor.setFill()
+            NSBezierPath(rect: bounds).fill()
+        }
 
         let padding: CGFloat = 14
         let contentWidth = bounds.width - padding * 2
@@ -2880,7 +2973,7 @@ final class QuotaDashboardView: NSView {
         for card in snapshot.cards.prefix(4) {
             height += cardHeight(for: card, style: style) + 10
         }
-        return max(160, min(height + 8, 760))
+        return max(160, height + 8)
     }
 
     /// 沿用上次成功值时标题下方多一行失败原因。
@@ -2892,7 +2985,7 @@ final class QuotaDashboardView: NSView {
         guard progressCount > 0 else { return 108 + noteExtra }
 
         switch style {
-        case .bars:
+        case .bars, .segments, .ruler:
             return 66 + CGFloat(progressCount) * 48 + noteExtra
         case .rings:
             let rows = Int(ceil(Double(progressCount) / 3.0))
@@ -2901,12 +2994,20 @@ final class QuotaDashboardView: NSView {
     }
 
     private func drawCard(_ card: QuotaCard, rect: NSRect) {
-        let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
-        NSColor.controlBackgroundColor.setFill()
-        path.fill()
-        NSColor.separatorColor.withAlphaComponent(0.45).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        if drawsBackground {
+            let path = NSBezierPath(roundedRect: rect, xRadius: 9, yRadius: 9)
+            NSColor.controlBackgroundColor.setFill()
+            path.fill()
+            NSColor.separatorColor.withAlphaComponent(0.45).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        } else {
+            // Keep a single material across the popover, without stacking
+            // opaque mini cards that would obscure the desktop blur.
+            NSColor.separatorColor.withAlphaComponent(0.55).setFill()
+            NSBezierPath(rect: NSRect(x: rect.minX + 14, y: rect.minY,
+                                     width: rect.width - 28, height: 1)).fill()
+        }
 
         let dotRect = NSRect(x: rect.minX + 14, y: rect.minY + 17, width: 8, height: 8)
         accentColor(for: card.status).setFill()
@@ -2942,7 +3043,7 @@ final class QuotaDashboardView: NSView {
             drawDetailLines(card.details, rect: content)
         } else {
             switch style {
-            case .bars:
+            case .bars, .segments, .ruler:
                 drawBars(card.progress, rect: content)
             case .rings:
                 drawRings(card.progress, rect: content)
@@ -3136,7 +3237,7 @@ enum ReadDetailsText {
         }
         lines.append("")
         for card in snapshot.cards where card.provider.hasSuffix("网页额度") {
-            lines.append("\(card.status.menuPrefix) \(card.provider): \(card.headline)")
+            lines.append("\(card.status.menuPrefix) \(card.displayProvider): \(card.headline)")
             if let note = card.note {
                 lines.append("  ⚠ \(note)")
             }
@@ -3168,7 +3269,8 @@ enum ReadDetailsText {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private struct LastGoodWebCard {
         let card: QuotaCard
         let at: Date
@@ -3177,15 +3279,83 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var timer: Timer?
     private let configStore = ConfigStore()
-    private let statusIcon = AppDelegate.makeStatusIcon()
+    private let statusIcon = QuotaMenuGlyph.make()
     private var config = AppConfig.defaultValue
     private var snapshot: Snapshot?
     private var isRefreshing = false
+    private var refreshTask: Task<Void, Never>?
+    private weak var claudeMetricPicker: NSPopUpButton?
     private var visualStyle = VisualizationStyle.load()
+    private var railTextSize = QuotaRailTextSize.load()
+    private var railRingWeight = QuotaRailRingWeight.load()
     private var refreshCadence = RefreshCadence.load()
     private var statusMode = StatusDisplayMode.load()
     private var codexStatusMetric = CodexStatusMetric.load()
     private var claudeStatusMetric = ClaudeStatusMetric.load()
+    private var quotaAppearance = QuotaAppearance.load()
+    private var settingsWindow: QuotaSettingsWindow?
+    private var quotaSourcePane: QuotaSetupWindow?
+    private var onboarding: QuotaOnboarding?
+    private var localConnectionReport: QuotaOnboardingReport?
+    private var checkingLocalSources = false
+    // Keep the last valid reading in memory so a failed refresh does not
+    // remove the provider from the rail or present an old value as live.
+    private var antigravityReading: QuotaCard?
+    private var readingAntigravity = false
+    private var antigravityFailure: AntigravityQuota.Failure?
+    private var antigravityMetricLabel = UserDefaults.standard.string(forKey: "antigravityRailMetric")
+    // Kimi Code: explicit opt-in selection, no last-value fallback (the store
+    // clears on any failure and drops late results).
+    private let kimiStore = KimiCodeStore()
+    private var kimiSelection = KimiCodeQuota.loadSelection()
+    private var readingKimi = false
+    private let kimiFlow = KimiConnectionFlow()
+    private var kimiConnecting: Bool { kimiFlow.connecting }
+    private var kimiReadConsent = KimiFirstReadConsent()
+    private var kimiConnectMessage: String?
+    private var lastKimiAttemptAt: Date?
+    private var kimiMetricLabel = UserDefaults.standard.string(forKey: KimiCodeQuota.railMetricKey)
+    private var kimiDSHPane: KimiDSHSourcePane?
+    // Separate opt-in for the qualified rc.5 local preview, not the old
+    // experimental reader. A new state cannot inherit an older preference.
+    private var dshWalletEnabled = UserDefaults.standard.bool(forKey: DSHWalletQuota.previewEnabledKey)
+    private var dshPreviewVerification = DSHWalletQuota.PreviewVerificationCache<[DSHWalletQuota.PreviewFileStamp]>()
+    private var dshPreparedPackage: URL?
+    private var dshExpiryTimer: Timer?
+    private var dshExpiryAt: Date?
+    private let dshWatcher = DSHReceiptWatcher()
+    private var firstRunSetupOpen = false
+    private var installedDesktopProviders: Set<QuotaSetupWindow.DesktopProvider> = []
+    private weak var updateButton: NSButton?
+    private var checkingRelease = false
+    private var railEnabled = UserDefaults.standard.bool(forKey: "quotaRailEnabled")
+    private weak var railCheckbox: NSButton?
+    private var rail: QuotaRail?
+    private let quotaPopoverDismissal = QuotaPopoverDismissal()
+    // Admit only the recognized per-response rollout format. The trend
+    // controller still requires separate opt-in before reading local files.
+    private lazy var usageTrendReader = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true)
+    private lazy var glassPopover: QuotaPopover = makeGlassPopover()
+
+    private func makeGlassPopover() -> QuotaPopover {
+        let surface = QuotaPopover(
+        refresh: { [weak self] in self?.refresh(trigger: .manual) },
+        settings: { [weak self] in self?.showSettings() },
+        toggleRail: { [weak self] in
+            guard let self else { return }
+            self.setRailEnabled(!self.railEnabled)
+        }
+        )
+        let reader = usageTrendReader
+        let trend = UsageTrendController(supported: reader.supported, load: { source, epoch, calendar, now in
+            await reader.load(source, epoch: epoch, calendar: calendar, now: now)
+        }, retire: { source, epoch in
+            await reader.retire(source, epoch: epoch)
+        })
+        surface.prepareUsageTrend(trend)
+        surface.popover.delegate = self
+        return surface
+    }
 
     private var powerSavingEnabled = PowerSavingSetting.load()
     private var systemAsleep = false
@@ -3195,8 +3365,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var nextAutoRefreshAt: Date?
     private var pendingManualRefresh = false
     private var lastWakeHandledAt: Date?
-    private var menuIsOpen = false
-    private var menuNeedsRebuild = false
     /// 最近一次「读到完整网页」的原始卡片。沿用提示每轮都基于这份原件重建，因此不会逐轮叠加。
     private var lastGoodWebCards: [String: LastGoodWebCard] = [:]
     /// 「本次读取详情」窗口：原生滚动文本视图，按需创建，只显示已保存的 snapshot。
@@ -3206,27 +3374,116 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 当前已保存的展示 snapshot（沿用逻辑之后）。
     var currentSnapshot: Snapshot? { snapshot }
 
+    private var dashboardSnapshot: Snapshot? {
+        var extra: [QuotaCard] = []
+        if let reading = antigravityReading {
+            extra.append(antigravityFailure == nil ? reading : AntigravityQuota.previous(reading))
+        }
+        if kimiSelection != nil, let card = KimiCodeQuota.card(reading: kimiStore.reading, failure: kimiStore.lastFailure) {
+            extra.append(card)
+        }
+        if let wallet = currentWalletCard() { extra.append(wallet) }
+        guard !extra.isEmpty else { return snapshot }
+        return Snapshot(updatedAt: snapshot?.updatedAt ?? Date(), cards: (snapshot?.cards ?? []) + extra)
+    }
+
+    /// Reads and validates the receipt now; nothing is cached, so an expired,
+    /// future-dated or replaced receipt is never shown from memory.
+    private func currentWalletCard() -> QuotaCard? {
+        guard case let .snapshot(receipt) = currentWalletPreview() else { return nil }
+        return DSHWalletQuota.card(receipt)
+    }
+
+    private func currentWalletPreview(inspectHostWhenOff: Bool = false) -> DSHWalletQuota.PreviewState {
+        let host = (dshWalletEnabled || inspectHostWhenOff) ? dshPreviewHost() : nil
+        let result = DSHWalletQuota.previewState(preference: dshWalletEnabled, host: host) {
+            guard let directory = DSHWalletQuota.defaultDirectory else { return .unavailable }
+            dshWatcher.start(directory: directory.path) { [weak self] in
+                self?.rebuildMenu()
+                self?.updateQuotaSetup()
+            }
+            return DSHWalletQuota.readResult(directory: directory)
+        }
+        switch result {
+        case let .snapshot(receipt):
+            scheduleWalletExpiry(receipt.observedAt.addingTimeInterval(DSHWalletQuota.maximumAge))
+        case .unsupported, .off:
+            dshWatcher.stop()
+            clearWalletExpiry()
+        case .unavailable, .expired:
+            clearWalletExpiry()
+        }
+        return result
+    }
+
+    private func clearWalletExpiry() {
+        dshExpiryTimer?.invalidate()
+        dshExpiryTimer = nil
+        dshExpiryAt = nil
+    }
+
+    /// Redraw when the shown receipt expires, independent of refresh cadence.
+    private func scheduleWalletExpiry(_ date: Date) {
+        guard dshExpiryAt != date else { return }
+        dshExpiryAt = date
+        dshExpiryTimer?.invalidate()
+        dshExpiryTimer = Timer.scheduledTimer(withTimeInterval: max(1, date.timeIntervalSinceNow + 0.5), repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.dshExpiryAt = nil
+                self.rebuildMenu()
+                self.updateQuotaSetup()
+            }
+        }
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
         terminateOtherRunningCopies()
+        let needsSetup = QuotaSetupWindow.shouldShow(
+            configExists: FileManager.default.fileExists(atPath: configStore.configURL.path),
+            wasShown: UserDefaults.standard.bool(forKey: QuotaSetupWindow.shownKey)
+        )
         config = configStore.loadOrCreate()
+        installedDesktopProviders = QuotaSetupWindow.DesktopProvider.installed()
 
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.image = statusIcon
             button.imagePosition = .imageLeading
             button.imageHugsTitle = true
+            button.target = self
+            button.action = #selector(showQuotaSurface(_:))
+            button.sendAction(on: [.leftMouseUp, .rightMouseUp])
         }
         applyStatusTitle("AI")
         rebuildMenu()
         registerPowerObservers()
-        refresh(trigger: .manual)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screenLayoutChanged(_:)),
+            name: NSApplication.didChangeScreenParametersNotification, object: NSApp
+        )
+        // Time-bound readings (the DSH receipt window) are revalidated at once
+        // when the system clock is changed.
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(systemClockChanged(_:)), name: .NSSystemClockDidChange, object: nil
+        )
+        if needsSetup {
+            firstRunSetupOpen = true
+            showQuotaSetup()
+        }
+        else { refresh(trigger: .manual) }
         scheduleTimer()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        quotaPopoverDismissal.stop()
         timer?.invalidate()
         timer = nil
+        dshExpiryTimer?.invalidate()
+        // A running Kimi read sees its lifetime channel close when this
+        // process exits; invalidating the ticket also stops it early.
+        kimiStore.disconnect()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
         ClaudeCodeUsageStore.shared.flushPersistedCache()
@@ -3316,8 +3573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - NSMenuDelegate
 
-    func menuWillOpen(_ menu: NSMenu) {
-        menuIsOpen = true
+    private func recoverScreenStateFromInteraction() {
         // 用户能看到菜单，说明屏幕肯定是亮的；作为睡眠/唤醒通知丢失时的兜底。
         if screensAsleep || systemAsleep {
             screensAsleep = false
@@ -3326,12 +3582,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        menuIsOpen = false
-        if menuNeedsRebuild {
-            menuNeedsRebuild = false
-            rebuildMenu()
+    /// Left click opens the glass panel; right click keeps a compact native
+    /// action menu available for users who prefer standard menu navigation.
+    @objc private func showQuotaSurface(_ button: NSStatusBarButton) {
+        recoverScreenStateFromInteraction()
+        if NSApp.currentEvent?.type == .rightMouseUp {
+            if glassPopover.popover.isShown { glassPopover.popover.close() }
+            let menu = makeMenu()
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.minY), in: button)
+        } else if glassPopover.popover.isShown {
+            glassPopover.popover.close()
+        } else {
+            presentQuotaSurface(from: button)
         }
+    }
+
+    private func presentQuotaSurface(from button: NSStatusBarButton) {
+        installedDesktopProviders = QuotaSetupWindow.DesktopProvider.installed()
+        if let rail { rail.refreshProviderIcons() }
+        else { ProviderAppIcon.invalidate() }
+        updateGlassPopover()
+        glassPopover.popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if glassPopover.popover.isShown {
+            quotaPopoverDismissal.start(popover: glassPopover.popover, anchor: button)
+        } else {
+            redrawStatus()
+        }
+    }
+
+    @objc private func showUsageTrendAction(_ sender: NSMenuItem) { showUsageTrend() }
+
+    private func showUsageTrend() {
+        // Present after native menu tracking ends; reuse the anchored popover
+        // and its existing local usage consent, not a separate window.
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let button = self.statusItem?.button else { return }
+            self.glassPopover.selectUsage()
+            if self.glassPopover.popover.isShown { self.updateGlassPopover() }
+            else { self.presentQuotaSurface(from: button) }
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        quotaPopoverDismissal.stop()
+        glassPopover.usageVisibilityChanged(closing: true)
+        redrawStatus()
+    }
+    func popoverDidShow(_ notification: Notification) {
+        glassPopover.usageVisibilityChanged()
+        redrawStatus()
+    }
+
+    @objc private func screenLayoutChanged(_ notification: Notification) {
+        rebuildMenu()
+        if railEnabled { rail?.screenLayoutChanged(on: statusItem.button?.window?.screen) }
+    }
+
+    private func setRailEnabled(_ enabled: Bool) {
+        railEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: "quotaRailEnabled")
+        railCheckbox?.state = enabled ? .on : .off
+        rebuildMenu()
     }
 
     private func terminateOtherRunningCopies() {
@@ -3347,14 +3658,647 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refresh(trigger: .manual)
     }
 
-    @objc private func showReadDetailsAction(_ sender: NSMenuItem) {
-        showReadDetails()
+    /// Move infrequently changed preferences out of the status menu without
+    /// changing the saved values, provider collectors or refresh scheduling.
+    @objc private func showSettingsAction(_ sender: NSMenuItem) {
+        showSettings()
     }
 
-    /// 刷新结束后的统一入口：沿用逻辑 → 保存 snapshot → 更新刷新时间。自检通过它注入 snapshot 后读取详情文本。
+    private func showSettings(tab: String? = nil) {
+        if glassPopover.popover.isShown { glassPopover.popover.close() }
+        let controller = makeSettingsWindow()
+        if let tab { controller.selectTab(tab) }
+        installedDesktopProviders = QuotaSetupWindow.DesktopProvider.installed()
+        updateQuotaSetup()
+        NSApp.activate(ignoringOtherApps: true)
+        controller.showWindow(nil)
+        controller.window?.makeKeyAndOrderFront(nil)
+    }
+
+    /// Build once, independently of presenting the window, so the same
+    /// controls and constraints can be checked without opening a live app.
+    func makeSettingsWindow() -> QuotaSettingsWindow {
+        let controller: QuotaSettingsWindow
+        if let settingsWindow {
+            controller = settingsWindow
+        } else {
+            controller = QuotaSettingsWindow(size: NSSize(width: 560, height: 660))
+            controller.section("显示")
+            controller.picker("外观", values: QuotaAppearance.allCases,
+                              selected: quotaAppearance, label: { $0.title }) { [weak self] mode in
+                self?.setQuotaAppearance(mode)
+            }
+            controller.picker("额度图形", values: VisualizationStyle.allCases,
+                              selected: visualStyle, label: { $0.menuTitle }) { [weak self] style in
+                self?.setVisualStyle(style)
+            }
+            controller.picker("菜单栏显示", values: StatusDisplayMode.allCases,
+                              selected: statusMode, label: { $0.menuTitle }) { [weak self] mode in
+                self?.setStatusMode(mode)
+            }
+            claudeMetricPicker = controller.picker("Claude 显示指标", values: ClaudeStatusMetric.allCases,
+                              selected: claudeStatusMetric, label: { $0.menuTitle }) { [weak self] metric in
+                self?.setClaudeStatusMetric(metric)
+            }
+            controller.providerOrder { [weak self] in self?.glassPopover.rebuildProviderOrder() }
+            controller.shortcuts([("用量趋势…", { [weak self] in self?.showUsageTrend() })])
+            railCheckbox = controller.toggle("显示贴边浮条", enabled: railEnabled) { [weak self] enabled in
+                self?.setRailEnabled(enabled)
+            }
+            controller.picker("浮条字号", values: QuotaRailTextSize.allCases,
+                              selected: railTextSize, label: { $0.title }) { [weak self] size in
+                guard let self else { return }
+                self.railTextSize = size
+                UserDefaults.standard.set(size.rawValue, forKey: QuotaRailTextSize.key)
+                self.rebuildMenu()
+            }
+            controller.picker("浮条圆环粗细", values: QuotaRailRingWeight.allCases,
+                              selected: railRingWeight, label: { $0.title }) { [weak self] weight in
+                guard let self else { return }
+                self.railRingWeight = weight
+                UserDefaults.standard.set(weight.rawValue, forKey: QuotaRailRingWeight.key)
+                self.rebuildMenu()
+            }
+            controller.section("刷新与节能")
+            controller.picker("本机刷新频率", values: RefreshCadence.allCases,
+                              selected: refreshCadence, label: { $0.menuTitle }) { [weak self] cadence in
+                self?.setRefreshCadence(cadence)
+            }
+            controller.toggle("节能模式（睡眠／息屏暂停，低电量间隔至少 10 分钟）", enabled: powerSavingEnabled) { [weak self] enabled in
+                self?.setPowerSaving(enabled)
+            }
+            controller.section("诊断")
+            controller.shortcuts([
+                ("打开配置文件", { [weak self] in self?.configStore.openConfigFile() }),
+                ("读取诊断…", { [weak self] in self?.showReadDetails() })
+            ])
+            controller.section("软件更新")
+            updateButton = controller.updateRow(version: appVersion) { [weak self] in self?.checkForUpdates() }
+            refreshUpdateButton()
+            settingsWindow = controller
+            quotaSourcePane = QuotaSetupWindow(host: controller, verify: { [weak self] in self?.checkLocalSources() },
+               readAntigravity: { [weak self] in self?.readAntigravityFromSetup() },
+               readAntigravityDesktop: { [weak self] in self?.readAntigravityFromSetup(desktopOnly: true) },
+               showGuide: { [weak self] in self?.showQuotaSetup() })
+            kimiDSHPane = KimiDSHSourcePane(
+                host: controller,
+                connectKimi: { [weak self] in self?.connectKimiCode() },
+                kimiHelp: { [weak self] in self?.showKimiInstallHelp() },
+                readKimi: { [weak self] in self?.refreshKimi(.kimiReadButton) },
+                disconnectKimi: { [weak self] in self?.disconnectKimiCode() },
+                setDSH: { [weak self] in self?.setDSHWalletEnabled($0) },
+                dshEnabled: dshWalletEnabled,
+                showDSHGuide: { [weak self] in self?.showDSHGuide() })
+            controller.onFocus = { [weak self] in self?.updateQuotaSetup() }
+        }
+        controller.window?.appearance = quotaAppearance.override
+        return controller
+    }
+
+    private func updateQuotaSetup() {
+        let trusted = AXIsProcessTrusted()
+        if trusted, antigravityFailure == .permission { antigravityFailure = .viewUnavailable }
+        let checking = checkingLocalSources || isRefreshing
+        onboarding?.update(checking: checking || readingAntigravity, trusted: trusted)
+        let latestText = localConnectionReport.map { $0.summary + "。 " + $0.detail(trusted: trusted) }
+        quotaSourcePane?.update(snapshot: dashboardSnapshot, checking: checking,
+                    installed: installedDesktopProviders, trusted: trusted, readingAntigravity: readingAntigravity,
+                    antigravityFailure: antigravityFailure, batchResult: latestText,
+                    cliAvailable: AntigravityCLIQuota.executable() != nil)
+        kimiDSHPane?.update(kimiDSHState())
+    }
+
+    // MARK: - Kimi Code and DSH wallet
+
+    private func kimiDSHState() -> KimiDSHSourcePane.State {
+        var state = KimiDSHSourcePane.State()
+        state.kimiConnected = kimiSelection != nil
+        state.kimiBusy = kimiFlow.busy || readingKimi
+        if let selection = kimiSelection {
+            state.kimiPaths = "Node：\(selection.node.path)\n入口：\(selection.entry.path)"
+        }
+        if kimiConnecting {
+            state.kimiStatus = "正在校验安装与版本…"
+        } else if kimiFlow.locating {
+            state.kimiStatus = "正在查找 CLI…"
+        } else if kimiFlow.preselection != nil {
+            state.kimiStatus = "请确认检测到的 CLI"
+        } else if kimiFlow.hasPinInFlight {
+            state.kimiStatus = "正在结束…"
+        } else if kimiSelection == nil {
+            state.kimiStatus = kimiConnectMessage ?? "未连接"
+        } else if readingKimi {
+            state.kimiStatus = "正在读取…"
+        } else if let message = kimiConnectMessage {
+            state.kimiStatus = "保留原连接 · \(message)"
+        } else if kimiReadConsent.awaiting {
+            state.kimiStatus = "已校验 · 点击「立即读取」"
+        } else if let reading = kimiStore.reading {
+            let windows = reading.windows.map { "\($0.kind.title) \(Formatters.percentCompact($0.remainingPercent))%" }
+            state.kimiStatus = "已连接 · 读取于 \(Formatters.clock(reading.observedAt)) · " + windows.joined(separator: "  ")
+        } else if let failure = kimiStore.lastFailure {
+            state.kimiStatus = "已连接 · 本次不可用：\(failure.summary)"
+        } else {
+            state.kimiStatus = "已连接 · 等待读取"
+        }
+        state.dshEnabled = dshWalletEnabled
+        let preview = currentWalletPreview(inspectHostWhenOff: true)
+        state.dshPreviewAvailable = preview != .unsupported
+        switch preview {
+        case .unsupported:
+            state.dshStatus = "需要受支持的 DeepSeek Harness 桌面版"
+        case .off:
+            state.dshStatus = "已关闭"
+        case .unavailable:
+            state.dshStatus = "没有可读取的本机收据"
+        case .expired:
+            state.dshStatus = "本机收据已过期（15 分钟）"
+        case let .snapshot(receipt):
+            switch receipt.status {
+            case .signedOut: state.dshStatus = "DSH 报告未登录"
+            case .failed: state.dshStatus = "DSH 报告读取失败"
+            default:
+                let card = DSHWalletQuota.card(receipt)
+                state.dshStatus = "\(card.headline) · \(DSHWalletQuota.compactValue(card))"
+            }
+        }
+        return state
+    }
+
+    /// One Kimi read at a time, independent of the main refresh so a slow CLI
+    /// never holds the rest of the dashboard. Background reads are rate limited.
+    private func refreshKimi(_ trigger: KimiReadTrigger) {
+        guard let selection = kimiSelection, !readingKimi, !kimiFlow.busy else { return }
+        if !trigger.urgent, let last = lastKimiAttemptAt, Date().timeIntervalSince(last) < KimiCodeQuota.automaticInterval { return }
+        guard kimiReadConsent.authorizeRead(trigger, persist: { KimiCodeQuota.saveSelection(selection) }) else { return }
+        kimiConnectMessage = nil
+        readingKimi = true
+        lastKimiAttemptAt = Date()
+        let store = kimiStore
+        let ticket = store.begin(fingerprint: selection.fingerprint)
+        updateQuotaSetup()
+        Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: trigger.urgent ? .userInitiated : .utility) {
+                KimiCodeQuota.read(selection: selection, cancelled: { !store.isCurrent(ticket) })
+            }.value
+            store.finish(ticket, result)
+            guard let self else { return }
+            self.readingKimi = false
+            self.rebuildMenu()
+            self.updateQuotaSetup()
+        }
+    }
+
+    private func connectKimiCode() {
+        guard let window = settingsWindow?.window, window.attachedSheet == nil,
+              !kimiFlow.busy, !readingKimi else { return }
+        // No execution until the user approves the exact detected pair.
+        let started = kimiFlow.preselectFixed(ticket: kimiFlow.begin(), drained: { [weak self] in self?.updateQuotaSetup() }) {
+            [weak self, weak window] result in
+            guard let self else { return }
+            switch result {
+            case let .success(shown):
+                guard let window, window.isVisible, window.attachedSheet == nil else {
+                    self.kimiFlow.cancel(shown)
+                    self.updateQuotaSetup()
+                    return
+                }
+                self.confirmKimiPreselection(shown, in: window)
+            case let .failure(failure):
+                self.finishKimiPin(.failure(failure))
+                self.showKimiInstallHelp()
+            }
+        }
+        if started { updateQuotaSetup() }
+    }
+
+    private func confirmKimiPreselection(_ shown: KimiConnectionFlow.Preselection, in window: NSWindow) {
+        updateQuotaSetup()
+        let alert = NSAlert()
+        alert.messageText = "确认 Kimi Code 安装"
+        alert.informativeText = """
+        Node：\(shown.pair.node)
+        Kimi Code：\(shown.pair.entry)
+
+        只继续你亲自安装并信任的 CLI。本机校验不能证明下载来源。
+        「信任并读取」将校验并执行上面这对文件，通过后使用已有登录查询额度，并沿用当前刷新设置。CLI 可能续期自己的登录；TokenViewer 不读取登录文件。
+        """
+        // Enter on the initial sheet must not implicitly grant the first read.
+        let approve = alert.addButton(withTitle: "信任并读取")
+        let cancel = alert.addButton(withTitle: "取消")
+        approve.keyEquivalent = ""
+        cancel.keyEquivalent = "\r"
+        alert.beginSheetModal(for: window) { [weak self] response in
+            guard let self else { return }
+            if response == .alertFirstButtonReturn {
+                self.kimiFlow.pinPreselected(shown, drained: { [weak self = self] in self?.updateQuotaSetup() }) {
+                    [weak self = self] in self?.finishKimiPin($0)
+                }
+            } else {
+                self.kimiFlow.cancel(shown)
+            }
+            self.updateQuotaSetup()
+        }
+    }
+
+    /// A failed replacement leaves the old connection intact. Saving the
+    /// new pin occurs only through the Kimi-specific first-read gate.
+    private func finishKimiPin(_ result: Result<KimiCodeSelection, KimiCodeFailure>) {
+        switch result {
+        case let .success(selection):
+            kimiSelection = selection
+            kimiReadConsent.stage()
+            kimiStore.reconfigure()
+            lastKimiAttemptAt = nil
+            kimiConnectMessage = nil
+            refreshKimi(.confirmedSelection)
+        case let .failure(failure):
+            kimiConnectMessage = failure == .notConfigured
+                ? "未找到受支持的 npm 安装 · 查看官方安装与登录"
+                : "校验未通过：\(failure.summary)"
+        }
+        rebuildMenu()
+        updateQuotaSetup()
+    }
+
+    private func showKimiInstallHelp() {
+        guard let window = settingsWindow?.window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "安装并登录 Kimi Code"
+        alert.informativeText = """
+        1. 按官方说明选择 npm 安装：Node 22.19.0+，npm 包 @moonshot-ai/kimi-code@2.8.1。
+        2. 自己打开官方 kimi CLI，输入 /login，选择 Kimi Code 登录。
+        3. 回来点「查找 CLI」，核对路径后再决定是否信任并读取。
+
+        本版只支持 /opt/homebrew 或 /usr/local 的同前缀 npm 安装，不支持独立安装器生成的 kimi 二进制。
+        """
+        alert.addButton(withTitle: "打开官方说明")
+        alert.addButton(withTitle: "关闭")
+        alert.beginSheetModal(for: window) { response in
+            if response == .alertFirstButtonReturn {
+                NSWorkspace.shared.open(URL(string: "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started")!)
+            }
+        }
+    }
+
+    private func disconnectKimiCode() {
+        kimiFlow.invalidate()
+        kimiReadConsent = KimiFirstReadConsent()
+        kimiSelection = nil
+        KimiCodeQuota.saveSelection(nil)
+        kimiStore.disconnect()
+        kimiConnectMessage = nil
+        lastKimiAttemptAt = nil
+        rebuildMenu()
+        updateQuotaSetup()
+    }
+
+    @objc private func systemClockChanged(_ notification: Notification) {
+        dshExpiryAt = nil
+        rebuildMenu()
+        updateQuotaSetup()
+    }
+
+    private func setDSHWalletEnabled(_ enabled: Bool) {
+        if enabled {
+            // An explicit enable or check asks for a fresh static proof.
+            dshPreviewVerification = .init()
+            guard DSHWalletQuota.supportsPreview(dshPreviewHost()) else { rebuildMenu(); return }
+        }
+        dshWalletEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: DSHWalletQuota.previewEnabledKey)
+        if !enabled {
+            dshWatcher.stop()
+            clearWalletExpiry()
+        }
+        rebuildMenu()
+        updateQuotaSetup()
+    }
+
+    /// Resolve the exact desktop bundle, not a CLI on PATH or a shell
+    /// command. Discovery and opening do not inspect its profile.
+    private static func dshDesktopApplication() -> URL? {
+        let provider = QuotaSetupWindow.DesktopProvider.deepSeek
+        guard let app = provider.appURL, app.isFileURL,
+              Bundle(url: app)?.bundleIdentifier == provider.bundleID else { return nil }
+        return app
+    }
+
+    private func dshPreviewHost() -> DSHWalletQuota.PreviewHost? {
+        DSHWalletQuota.installedPreviewHost(cache: &dshPreviewVerification)
+    }
+
+    private func showDSHGuide(package: URL? = nil, note: String? = nil) {
+        guard let window = settingsWindow?.window, window.attachedSheet == nil else { return }
+        let package = package ?? dshPreparedPackage
+        let app = Self.dshDesktopApplication()
+        let canPreview = DSHWalletQuota.supportsPreview(dshPreviewHost())
+        let alert = NSAlert()
+        alert.messageText = "连接 DeepSeek Harness 钱包"
+        alert.informativeText = note ?? (canPreview ? "本机手动生成的收据显示在「额度」。" : "当前桌面版本不能启用收据预览。")
+        alert.accessoryView = DSHWalletGuideView(frame: NSRect(x: 0, y: 0, width: 385, height: 230))
+        enum Action { case preview, copy, open, advanced, close }
+        var actions: [Action] = []
+        func button(_ title: String, _ action: Action) {
+            actions.append(action)
+            let button = alert.addButton(withTitle: title)
+            // Merely opening the sheet must not make an incidental Return opt in.
+            if action == .preview { button.keyEquivalent = "" }
+        }
+        if canPreview {
+            button(dshWalletEnabled ? "检查本机收据" : "已安装，启用预览", .preview)
+        }
+        button(app == nil ? "复制扩展路径" : "复制路径并打开 DSH", .copy)
+        if !canPreview { button(app == nil ? "官方桌面说明" : "打开 DeepSeek Harness", .open) }
+        button("高级：桌面 CLI…", .advanced)
+        button("关闭", .close)
+        alert.beginSheetModal(for: window) { [weak self] response in
+            let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+            guard let self, actions.indices.contains(index) else { return }
+            let action = actions[index]
+            DispatchQueue.main.async {
+                switch action {
+                case .preview:
+                    self.setDSHWalletEnabled(true)
+                case .copy:
+                    do {
+                        let prepared = try Self.prepareDSHSetupPackage()
+                        self.dshPreparedPackage = prepared
+                        // Only this explicit action writes a path to the pasteboard.
+                        NSPasteboard.general.clearContents()
+                        guard NSPasteboard.general.setString(prepared.path, forType: .string) else {
+                            self.showDSHGuide(package: prepared, note: "扩展已准备，但路径未复制。请重试。")
+                            return
+                        }
+                        if let app {
+                            self.openDSHDesktop(app, package: prepared)
+                        } else {
+                            self.showDSHGuide(package: prepared, note: "已复制扩展路径。打开桌面版后可在插件页粘贴。")
+                        }
+                    } catch {
+                        self.showDSHGuide(package: package, note: "未能安全准备扩展副本。请确认使用完整的 TokenViewer 应用包，并重试。")
+                    }
+                case .open:
+                    if let app {
+                        self.openDSHDesktop(app, package: package)
+                    } else {
+                        NSWorkspace.shared.open(URL(string: "https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.2-rc.5/apps/desktop/README.md")!)
+                    }
+                case .advanced:
+                    self.showDSHDesktopCLI(package: package)
+                case .close: break
+                }
+            }
+        }
+    }
+
+    private func openDSHDesktop(_ app: URL, package: URL?) {
+        guard Self.dshDesktopApplication() == app else {
+            showDSHGuide(package: package, note: "DeepSeek Harness 的位置已变更，请重试。")
+            return
+        }
+        NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) {
+            [weak self] _, error in
+            guard error != nil else { return }
+            DispatchQueue.main.async { self?.showDSHGuide(package: package, note: "未能打开 DeepSeek Harness。") }
+        }
+    }
+
+    private static func prepareDSHSetupPackage() throws -> URL {
+        guard let source = Bundle.main.resourceURL?.appendingPathComponent("Extensions/DeepSeekHarnessQuota", isDirectory: true),
+              let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { throw DSHSetupPackage.Failure.unavailable }
+        let root = support.appendingPathComponent("TokenViewer Extension Packages", isDirectory: true)
+        return try DSHSetupPackage.prepare(from: source, in: root)
+    }
+
+    private func showDSHDesktopCLI(package: URL?) {
+        guard let window = settingsWindow?.window, window.attachedSheet == nil else { return }
+        let alert = NSAlert()
+        alert.messageText = "使用桌面自带的 dsh（备选）"
+        alert.informativeText = """
+        先打开 DeepSeek Harness 桌面版一次，再彻底退出（⌘Q，不只是关窗）。命令必须使用桌面应用内的 dsh 和 desktop 配置，npm 安装的 dsh 不能修改桌面配置。执行完成后重新打开 DSH。TokenViewer 不会执行这些命令。
+
+        通用桌面读取尚未验收。受支持的桌面版本可选择本机预览：在 DSH 手动运行 /tokenviewer-wallet 生成收据，然后回到 TokenViewer 检查。
+        """
+        if let app = Self.dshDesktopApplication() {
+            let runtime = app.appendingPathComponent(DSHSetupPackage.runtimeRelativePath).path
+            if FileManager.default.isExecutableFile(atPath: runtime) {
+                alert.informativeText += "\n\n移除：" + DSHSetupPackage.desktopCommand(runtime: runtime, action: .remove)
+                if let package {
+                    let field = NSTextField(wrappingLabelWithString: DSHSetupPackage.desktopCommand(runtime: runtime, action: .add(package.path)))
+                    field.frame = NSRect(x: 0, y: 0, width: 420, height: 92)
+                    field.isSelectable = true
+                    field.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
+                    alert.informativeText += "\n\n安装命令在下方，可选中复制。"
+                    alert.accessoryView = field
+                } else {
+                    alert.informativeText += "\n\n先返回「连接钱包」并复制扩展路径，再回来查看完整安装命令。"
+                }
+            } else {
+                alert.informativeText += "\n\n未找到桌面自带的 CLI，请使用插件页。"
+            }
+        } else {
+            alert.informativeText += "\n\n当前未检测到官方 DeepSeek Harness 桌面应用。"
+        }
+        alert.addButton(withTitle: "返回钱包引导")
+        alert.addButton(withTitle: "关闭")
+        alert.beginSheetModal(for: window) { [weak self] response in
+            if response == .alertFirstButtonReturn {
+                DispatchQueue.main.async { self?.showDSHGuide(package: package) }
+            }
+        }
+    }
+
+    private func showQuotaSetup() {
+        if let window = onboarding?.window, window.isVisible { window.makeKeyAndOrderFront(nil); return }
+        let guide = QuotaOnboarding(appearance: quotaAppearance)
+        onboarding = guide
+        guide.onCheck = { [weak self] in self?.checkLocalSources() }
+        guide.onReadDesktop = { [weak self] in self?.readAntigravityFromSetup(desktopOnly: true) }
+        guide.onPermission = QuotaSetupWindow.requestAccessibilityPermission
+        guide.onSources = { [weak self] in self?.showSettings(tab: QuotaSetupWindow.tabTitle) }
+        guide.onDone = { [weak self] in
+            guard let self, let anchor = self.statusItem?.button else { return }
+            self.showQuotaSurface(anchor)
+        }
+        guide.onFocus = { [weak self] in self?.updateQuotaSetup() }
+        guide.onClose = { [weak self] in
+            guard let self else { return }
+            UserDefaults.standard.set(true, forKey: QuotaSetupWindow.shownKey)
+            if self.firstRunSetupOpen {
+                self.firstRunSetupOpen = false
+                self.applyPauseState()
+            }
+        }
+        updateQuotaSetup()
+        NSApp.activate(ignoringOtherApps: true)
+        guide.showWindow(nil)
+        guide.window?.makeKeyAndOrderFront(nil)
+    }
+
+    private func readAntigravityFromSetup(desktopOnly: Bool = false) {
+        guard !readingAntigravity, !checkingLocalSources, !isRefreshing else { return }
+        readingAntigravity = true
+        updateQuotaSetup()
+        Task { @MainActor [weak self] in
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.detectAntigravity(allowDesktop: true, desktopOnly: desktopOnly)
+            }.value
+            guard let self else { return }
+            self.readingAntigravity = false
+            self.applyAntigravityResult(result)
+            if var report = self.localConnectionReport {
+                report.antigravity = (try? result.get()) != nil
+                report.failure = self.antigravityFailure
+                self.localConnectionReport = report
+                self.onboarding?.receive(report, trusted: AXIsProcessTrusted())
+            }
+            self.rebuildMenu()
+            if self.pendingManualRefresh {
+                self.pendingManualRefresh = false
+                self.refresh(trigger: .manual)
+            }
+        }
+    }
+
+    /// Automatic refresh never inspects another app's UI. Explicit reads may
+    /// use the authorized Models pane when the CLI is not installed.
+    nonisolated private static func detectAntigravity(allowDesktop: Bool, desktopOnly: Bool = false) -> Result<QuotaCard, AntigravityQuota.Failure> {
+        let useCLI = !desktopOnly && (!allowDesktop || AntigravityCLIQuota.executable() != nil)
+        do {
+            if useCLI {
+                return .success(try AntigravityCLIQuota.read())
+            }
+            return .success(try AntigravityQuota.read())
+        } catch { return .failure((error as? AntigravityQuota.Failure) ?? (useCLI ? .cliUnavailable : .ambiguous)) }
+    }
+
+    private func applyAntigravityResult(_ result: Result<QuotaCard, AntigravityQuota.Failure>) {
+        switch result {
+        case let .success(card):
+            antigravityReading = card
+            antigravityFailure = nil
+        case let .failure(reason):
+            antigravityFailure = reason
+        }
+    }
+
+    /// Test available local paths only. Leave browser mode, permissions and
+    /// settings unchanged; missing sources never replace valid older data.
+    private func checkLocalSources() {
+        guard !checkingLocalSources, !readingAntigravity, !isRefreshing else { return }
+        installedDesktopProviders = QuotaSetupWindow.DesktopProvider.installed()
+        let includeAntigravity = installedDesktopProviders.contains(.antigravity) || AntigravityCLIQuota.executable() != nil
+        let metric = claudeStatusMetric
+        checkingLocalSources = true
+        updateQuotaSetup()
+        Task { @MainActor [weak self] in
+            let (local, desktop) = await Task.detached(priority: .userInitiated) {
+                let desktop = includeAntigravity ? Self.detectAntigravity(allowDesktop: true) : nil
+                let cards = [LocalQuota.readClaude(metric: metric), LocalQuota.readCodex()].compactMap { $0 }
+                return (cards, desktop)
+            }.value
+            guard let self else { return }
+            self.checkingLocalSources = false
+            if let desktop { self.applyAntigravityResult(desktop) }
+            let verified = local.filter { !$0.progress.isEmpty || $0.codexCreditsBalance != nil }
+            if metric == self.claudeStatusMetric, !verified.isEmpty {
+                let updatedKeys = Set(verified.map(\.provider))
+                let existing = self.snapshot?.cards.filter { !updatedKeys.contains($0.provider) } ?? []
+                self.snapshot = Snapshot(updatedAt: Date(), cards: existing + verified,
+                                         diagnosticsLines: self.snapshot?.diagnosticsLines ?? [])
+            }
+            let report = QuotaOnboardingReport(
+                codex: verified.contains { $0.provider == QuotaRailProvider.codex.key },
+                claude: verified.contains { $0.provider == QuotaRailProvider.claude.key },
+                antigravity: desktop.map { (try? $0.get()) != nil } == true,
+                hasAntigravity: includeAntigravity, failure: self.antigravityFailure
+            )
+            self.localConnectionReport = report
+            self.onboarding?.receive(report, trusted: AXIsProcessTrusted())
+            self.rebuildMenu()
+            if self.pendingManualRefresh {
+                self.pendingManualRefresh = false
+                self.refresh(trigger: .manual)
+            }
+        }
+    }
+
+    @objc private func checkForUpdatesAction(_ sender: NSMenuItem) { checkForUpdates() }
+
+    /// Coalesce repeat clicks across Settings and the menu. Update lookup is
+    /// independent of quota refresh, sleep scheduling and account data.
+    private func checkForUpdates() {
+        guard !checkingRelease else { return }
+        checkingRelease = true
+        refreshUpdateButton()
+        Task { [weak self] in
+            let result: Result<ReleaseUpdate.Outcome, Error>
+            do { result = .success(try await ReleaseUpdate.check(installed: appVersion)) }
+            catch { result = .failure(error) }
+            DispatchQueue.main.async { [weak self] in self?.showUpdateResult(result) }
+        }
+    }
+
+    private func refreshUpdateButton() {
+        updateButton?.title = checkingRelease ? "正在检查…" : "检查更新…"
+        updateButton?.isEnabled = !checkingRelease
+    }
+
+    private func showUpdateResult(_ result: Result<ReleaseUpdate.Outcome, Error>) {
+        let alert = NSAlert()
+        var link: URL?
+        switch result {
+        case let .success(.newer(tag, page)):
+            alert.messageText = "发现新版 \(tag)"
+            alert.informativeText = "当前版本 \(appVersion)。在 GitHub 发布页可以查看更新说明及可用安装包。"
+            link = page
+        case let .success(.noNewerStableRelease(tag)):
+            alert.messageText = "没有更新的正式版"
+            alert.informativeText = "当前版本 \(appVersion)；GitHub 正式版 \(tag)。"
+        case .success(.noPublicStableRelease):
+            alert.messageText = "未找到公开正式版"
+            alert.informativeText = "可以打开 GitHub 发布页确认。"
+            link = ReleaseUpdate.releases
+        case let .failure(error):
+            alert.messageText = "暂时无法检查更新"
+            if case ReleaseUpdate.Failure.rateLimited = error {
+                alert.informativeText = "GitHub 暂时限制了查询次数，请稍后重试。"
+            } else {
+                alert.informativeText = "请确认网络可以访问 GitHub，或直接打开发布页。"
+            }
+            link = ReleaseUpdate.releases
+        }
+        alert.addButton(withTitle: link == nil ? "好" : "打开发布页")
+        if link != nil { alert.addButton(withTitle: "关闭") }
+        let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+            self?.checkingRelease = false
+            self?.refreshUpdateButton()
+            if response == .alertFirstButtonReturn, let link { NSWorkspace.shared.open(link) }
+        }
+        if let window = settingsWindow?.window, window.isVisible, window.attachedSheet == nil {
+            alert.beginSheetModal(for: window, completionHandler: finish)
+        } else {
+            NSApp.activate(ignoringOtherApps: true)
+            finish(alert.runModal())
+        }
+    }
+
+    /// Updating the content in place never triggers a quota refresh. The
+    /// native status button and menu chrome continue to follow macOS.
+    private func setQuotaAppearance(_ mode: QuotaAppearance) {
+        quotaAppearance = mode
+        mode.save()
+        settingsWindow?.window?.appearance = mode.override
+        detailsWindow?.appearance = mode.override
+        rebuildMenu()
+    }
+
+    /// 保存本机刷新结果和时间，不把历史网页读数合并回当前快照。
     @discardableResult
     func store(latest: Snapshot) -> Snapshot {
-        let displaySnapshot = applyWebCardContinuity(to: latest)
+        let displaySnapshot = latest
         snapshot = displaySnapshot
         lastSuccessAt = displaySnapshot.updatedAt
         return displaySnapshot
@@ -3376,6 +4320,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 defer: false
             )
             window.title = "\(appName) · 本次读取详情"
+            window.appearance = quotaAppearance.override
             window.isReleasedWhenClosed = false
             window.center()
             let scrollView = NSScrollView(frame: window.contentView?.bounds ?? NSRect(x: 0, y: 0, width: 660, height: 540))
@@ -3408,72 +4353,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         detailsTextView?.string = readDetailsText()
     }
 
-    @objc private func togglePowerSavingAction(_ sender: NSMenuItem) {
-        powerSavingEnabled.toggle()
+    private func setPowerSaving(_ enabled: Bool) {
+        powerSavingEnabled = enabled
         PowerSavingSetting.save(powerSavingEnabled)
         scheduleTimer()
         rebuildMenu()
     }
 
-    @objc private func openConfigAction(_ sender: NSMenuItem) {
-        configStore.openConfigFile()
-    }
-
-    @objc private func setBarsStyleAction(_ sender: NSMenuItem) {
-        setVisualStyle(.bars)
-    }
-
-    @objc private func setRingsStyleAction(_ sender: NSMenuItem) {
-        setVisualStyle(.rings)
-    }
-
-    @objc private func setOneMinuteRefreshAction(_ sender: NSMenuItem) {
-        setRefreshCadence(.oneMinute)
-    }
-
-    @objc private func setThreeMinuteRefreshAction(_ sender: NSMenuItem) {
-        setRefreshCadence(.threeMinutes)
-    }
-
-    @objc private func setFiveMinuteRefreshAction(_ sender: NSMenuItem) {
-        setRefreshCadence(.fiveMinutes)
-    }
-
-    @objc private func setTenMinuteRefreshAction(_ sender: NSMenuItem) {
-        setRefreshCadence(.tenMinutes)
-    }
-
-    @objc private func setSplitStatusAction(_ sender: NSMenuItem) {
-        setStatusMode(.split)
-    }
-
-    @objc private func setLowestStatusAction(_ sender: NSMenuItem) {
-        setStatusMode(.lowest)
-    }
-
-    @objc private func setClaudeStatusAction(_ sender: NSMenuItem) {
-        setStatusMode(.claude)
-    }
-
-    @objc private func setCodexStatusAction(_ sender: NSMenuItem) {
-        setStatusMode(.codex)
-    }
-
-    @objc private func setCodexWeeklyMetricAction(_ sender: NSMenuItem) {
-        setCodexStatusMetric(.weekly)
-    }
-
-    @objc private func setClaudeCurrentSessionMetricAction(_ sender: NSMenuItem) {
-        setClaudeStatusMetric(.currentSession)
-    }
-
-    @objc private func setClaudeAllModelsMetricAction(_ sender: NSMenuItem) {
-        setClaudeStatusMetric(.allModels)
-    }
-
-    @objc private func setClaudeDesignMetricAction(_ sender: NSMenuItem) {
-        setClaudeStatusMetric(.claudeDesign)
-    }
 
     @objc private func revealSetupScriptAction(_ sender: NSMenuItem) {
         if let script = Bundle.main.resourceURL?.appendingPathComponent("Scripts/set-key.sh"),
@@ -3496,18 +4382,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func openCodexBrowserUsageAction(_ sender: NSMenuItem) {
-        if let url = URL(string: BrowserUsageTargets.codexUsageURL) {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    @objc private func openClaudeBrowserUsageAction(_ sender: NSMenuItem) {
-        if let url = URL(string: BrowserUsageTargets.claudeUsageURL) {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
     @objc private func quitAction(_ sender: NSMenuItem) {
         NSApp.terminate(nil)
     }
@@ -3515,6 +4389,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func setVisualStyle(_ style: VisualizationStyle) {
         visualStyle = style
         style.save()
+        refreshReadDetailsWindowIfVisible()
         rebuildMenu()
     }
 
@@ -3537,22 +4412,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         rebuildMenu()
     }
 
-    private func setCodexStatusMetric(_ metric: CodexStatusMetric) {
-        codexStatusMetric = metric
-        metric.save()
-        if let snapshot {
-            applyStatusDisplay(snapshot)
-        }
-        rebuildMenu()
-    }
-
     private func setClaudeStatusMetric(_ metric: ClaudeStatusMetric) {
+        guard claudeStatusMetric != metric else { return }
         claudeStatusMetric = metric
         metric.save()
+        claudeMetricPicker?.selectItem(withTitle: metric.menuTitle)
         if let snapshot {
             applyStatusDisplay(snapshot)
         }
         rebuildMenu()
+        // Clicking a row with an available value switches immediately.
+        // Re-query only when the newly selected source needs data or when
+        // a running result was computed for a different metric.
+        if isRefreshing || snapshot?.claudeHint(metric: metric) == nil {
+            refreshTask?.cancel()
+            refresh(trigger: .manual)
+        }
     }
 
     // MARK: - 自动刷新节奏
@@ -3576,7 +4451,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var autoRefreshPauseReason: String? {
-        schedulerPolicy.pauseReason
+        firstRunSetupOpen ? "等待首次接入" : schedulerPolicy.pauseReason
     }
 
     /// 一次性定时器 + 每轮重排：间隔可随低电量状态变化，手动刷新后自动顺延，也不会出现补刷堆积。
@@ -3585,11 +4460,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = nil
         nextAutoRefreshAt = nil
 
-        guard let delay = schedulerPolicy.nextDelay(now: Date(), lastRefreshStartedAt: lastRefreshStartedAt) else {
+        guard !firstRunSetupOpen,
+              let delay = schedulerPolicy.nextDelay(now: Date(), lastRefreshStartedAt: lastRefreshStartedAt) else {
             return
         }
         let scheduled = Timer(timeInterval: delay, repeats: false) { [weak self] _ in
-            self?.handleTimerFired()
+            MainActor.assumeIsolated { self?.handleTimerFired() }
         }
         // 约 10% 容差，让系统把唤醒合并到其它定时器上。
         scheduled.tolerance = max(1, delay * 0.1)
@@ -3622,7 +4498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         // 防重入：正在刷新时最多只累积一个待处理的手动请求，不做无限重试。
-        guard !isRefreshing else {
+        guard !isRefreshing, !checkingLocalSources, !readingAntigravity else {
             if trigger == .manual {
                 pendingManualRefresh = true
             }
@@ -3632,20 +4508,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isRefreshing = true
         lastRefreshStartedAt = Date()
         applyStatusTitle("AI ...")
+        glassPopover.requestUsageTrend()
+        refreshKimi(.dashboard(urgent: trigger == .manual))
         rebuildMenu()
 
         // 自动刷新用 utility 优先级，手动刷新用 userInitiated。
         let priority: TaskPriority = trigger == .manual ? .userInitiated : .utility
-        Task(priority: priority) {
+        let metric = claudeStatusMetric
+        let shouldReadAntigravity = AntigravityCLIQuota.executable() != nil
+            || antigravityReading?.quotaSourceLabel == AntigravityCLIQuota.sourceLabel
+        refreshTask = Task(priority: priority) { [self] in
             let latestConfig = configStore.loadOrCreate()
-            let collector = QuotaCollector(config: latestConfig)
-            let latestSnapshot = await collector.collect()
+            let collector = QuotaCollector(config: latestConfig, claudeMetric: metric)
+            async let latest = collector.collect()
+            let cliTask = shouldReadAntigravity ?
+                Task.detached(priority: priority) { Self.detectAntigravity(allowDesktop: false) }
+                : nil
+            let latestSnapshot = await latest
+            let desktop = await cliTask?.value
 
             await MainActor.run {
                 self.config = latestConfig
-                let displaySnapshot = self.store(latest: latestSnapshot)
+                if !Task.isCancelled, let desktop { self.applyAntigravityResult(desktop) }
+                if !Task.isCancelled, metric == self.claudeStatusMetric {
+                    self.applyStatusDisplay(self.store(latest: latestSnapshot))
+                }
+                self.refreshTask = nil
                 self.isRefreshing = false
-                self.applyStatusDisplay(displaySnapshot)
                 self.rebuildMenu()
                 self.refreshReadDetailsWindowIfVisible()
 
@@ -3670,6 +4559,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         for provider in ["Codex 网页额度", "Claude 网页额度"] {
             guard let index = cards.firstIndex(where: { $0.provider == provider }) else { continue }
             let card = cards[index]
+            if card.quotaSourceLabel != nil {
+                lastGoodWebCards.removeValue(forKey: provider)
+                continue
+            }
 
             if let confirmedAt = card.confirmedAt, !card.progress.isEmpty {
                 lastGoodWebCards[provider] = LastGoodWebCard(card: card, at: confirmedAt)
@@ -3697,11 +4590,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             statusBarHint: lastGood.statusBarHint,
             progress: lastGood.progress,
             confirmedAt: nil,
+            reusedAt: confirmedAt,
             note: "本次未成功: \(current.headline) · 显示 \(Formatters.clock(confirmedAt)) 的值"
         )
     }
 
     private func applyStatusDisplay(_ snapshot: Snapshot) {
+        if statusIconOnly { showCompactStatusGlyph(); return }
         let title = snapshot.statusTitle(mode: statusMode, codexMetric: codexStatusMetric, claudeMetric: claudeStatusMetric)
         let mood = snapshot.statusMood(mode: statusMode, codexMetric: codexStatusMetric, claudeMetric: claudeStatusMetric)
         guard statusMode == .split, let button = statusItem.button else {
@@ -3712,7 +4607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.image = Self.makeSplitStatusImage(
             mood: mood,
             claude: snapshot.claudeHint(metric: claudeStatusMetric),
-            codex: snapshot.codexHint(metric: codexStatusMetric)
+            codex: snapshot.codexDisplayHint(metric: codexStatusMetric, compact: true)
         )
         button.imagePosition = .imageOnly
         button.title = ""
@@ -3721,6 +4616,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func applyStatusTitle(_ title: String, showIcon: Bool = true, mood: QuotaMood? = nil) {
+        if statusIconOnly { showCompactStatusGlyph(); return }
         guard let button = statusItem.button else { return }
         let image = mood.map { Self.makeMoodStatusIcon($0) } ?? (showIcon ? statusIcon : nil)
         button.image = image
@@ -3739,15 +4635,81 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         button.setAccessibilityTitle("\(moodPrefix)\(title)")
     }
 
-    /// 菜单打开期间不替换 NSMenu，关闭后再补一次重建。
+    private var statusIconOnly: Bool {
+        // The floating readout owns the percentages whenever it is enabled.
+        railEnabled
+    }
+
+    private func showCompactStatusGlyph() {
+        guard let button = statusItem?.button else { return }
+        button.image = statusIcon
+        button.imagePosition = .imageOnly
+        button.title = ""
+        button.toolTip = "\(appName) · 点击查看额度"
+        button.setAccessibilityTitle(appName)
+    }
+
+    private func redrawStatus() {
+        guard statusItem != nil else { return }
+        if isRefreshing { applyStatusTitle("AI ...") }
+        else if let snapshot { applyStatusDisplay(snapshot) }
+        else { applyStatusTitle("AI") }
+    }
+
+    /// Refresh only existing UI. The optional rail is created on demand;
+    /// the popover does no view work while it is closed.
     private func rebuildMenu() {
-        guard !menuIsOpen else {
-            menuNeedsRebuild = true
-            return
+        guard statusItem != nil else { return }
+        if settingsWindow?.window?.isVisible == true || onboarding?.window?.isVisible == true {
+            updateQuotaSetup()
         }
-        let menu = makeMenu()
-        menu.delegate = self
-        statusItem.menu = menu
+        if glassPopover.popover.isShown { updateGlassPopover() }
+        if railEnabled {
+            if rail == nil {
+                rail = QuotaRail(selectMetric: { [weak self] provider, label in
+                    if provider == .antigravity, let self,
+                       provider.metrics(in: self.dashboardSnapshot).contains(where: { $0.label == label }) {
+                        self.antigravityMetricLabel = label
+                        UserDefaults.standard.set(label, forKey: "antigravityRailMetric")
+                        self.rebuildMenu()
+                        return
+                    }
+                    if provider == .kimiCode, let self,
+                       provider.metrics(in: self.dashboardSnapshot).contains(where: { $0.label == label }) {
+                        self.kimiMetricLabel = label
+                        UserDefaults.standard.set(label, forKey: KimiCodeQuota.railMetricKey)
+                        self.rebuildMenu()
+                        return
+                    }
+                    guard provider == .claude,
+                          let metric = ClaudeStatusMetric.allCases.first(where: { $0.label == label }) else { return }
+                    self?.setClaudeStatusMetric(metric)
+                }, close: { [weak self] in self?.setRailEnabled(false) })
+            }
+            let readings = snapshot.map { QuotaRailReadings(snapshot: $0, claude: claudeStatusMetric, codex: codexStatusMetric) }
+            let displayed = dashboardSnapshot
+            let antigravityMetric = QuotaRailProvider.antigravity.preferredMetric(in: displayed, label: antigravityMetricLabel)
+            let kimiMetric = QuotaRailProvider.kimiCode.preferredMetric(in: displayed, label: kimiMetricLabel)
+            rail?.update(claude: readings?.claude, codex: readings?.codex,
+                         appearance: quotaAppearance, style: visualStyle, snapshot: displayed,
+                         textSize: railTextSize, ringWeight: railRingWeight,
+                         selectedMetricLabels: [.claude: claudeStatusMetric.label, .codex: codexStatusMetric.label,
+                                                .antigravity: antigravityMetric?.label ?? "",
+                                                .kimiCode: kimiMetric?.label ?? ""])
+            if rail?.panel.isVisible == false { rail?.show(on: statusItem.button?.window?.screen) }
+        } else {
+            rail?.hide()
+        }
+        redrawStatus()
+    }
+
+    private func updateGlassPopover() {
+        let screen = statusItem.button?.window?.screen ?? NSScreen.main
+        glassPopover.update(snapshot: dashboardSnapshot, style: visualStyle, refreshing: isRefreshing,
+                            cadence: cadenceStatusLine(), railEnabled: railEnabled,
+                            appearance: quotaAppearance,
+                            maximumHeight: (screen?.visibleFrame.height ?? 620) - 22,
+                            installed: installedDesktopProviders)
     }
 
     /// 菜单第一行：让用户一眼知道数据新鲜度与当前节能状态。
@@ -3786,57 +4748,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let dashboard = NSMenuItem()
-        dashboard.view = QuotaDashboardView(
-            snapshot: snapshot,
-            style: visualStyle,
-            isRefreshing: isRefreshing,
-            cadenceNote: cadenceStatusLine()
-        )
-        menu.addItem(dashboard)
-
-        menu.addItem(.separator())
         addAction(menu, title: "立即刷新", action: #selector(refreshMenuAction(_:)))
-        // 只读入口：展示已保存 snapshot 的阶段 / 错误码 / 原因 / 建议 / 上次成功时间，不会再次抓网页。
-        addAction(menu, title: "本次读取详情…", action: #selector(showReadDetailsAction(_:)))
-        addAction(menu, title: "打开配置文件", action: #selector(openConfigAction(_:)))
-
-        menu.addItem(.separator())
-        addStyleAction(menu, title: "长条视图", style: .bars, action: #selector(setBarsStyleAction(_:)))
-        addStyleAction(menu, title: "圆环视图", style: .rings, action: #selector(setRingsStyleAction(_:)))
-
-        menu.addItem(.separator())
-        addDisabled(menu, title: "状态栏显示")
-        addStatusModeAction(menu, mode: .split, action: #selector(setSplitStatusAction(_:)))
-        addStatusModeAction(menu, mode: .lowest, action: #selector(setLowestStatusAction(_:)))
-        addStatusModeAction(menu, mode: .claude, action: #selector(setClaudeStatusAction(_:)))
-        addStatusModeAction(menu, mode: .codex, action: #selector(setCodexStatusAction(_:)))
-
-        menu.addItem(.separator())
-        addDisabled(menu, title: "Codex 状态栏指标")
-        addCodexMetricAction(menu, metric: .weekly, action: #selector(setCodexWeeklyMetricAction(_:)))
-
-        menu.addItem(.separator())
-        addDisabled(menu, title: "Claude 状态栏指标")
-        addClaudeMetricAction(menu, metric: .currentSession, action: #selector(setClaudeCurrentSessionMetricAction(_:)))
-        addClaudeMetricAction(menu, metric: .allModels, action: #selector(setClaudeAllModelsMetricAction(_:)))
-        addClaudeMetricAction(menu, metric: .claudeDesign, action: #selector(setClaudeDesignMetricAction(_:)))
-
-        menu.addItem(.separator())
-        addDisabled(menu, title: "自动刷新额度页")
-        addDisabled(menu, title: "  \(cadenceStatusLine())")
+        addAction(menu, title: "用量趋势…", action: #selector(showUsageTrendAction(_:)))
+        addAction(menu, title: "设置…", action: #selector(showSettingsAction(_:)))
         addDisabled(menu, title: "  \(freshnessLine())")
-        addPowerSavingToggle(menu)
-        addCadenceAction(menu, cadence: .oneMinute, action: #selector(setOneMinuteRefreshAction(_:)))
-        addCadenceAction(menu, cadence: .threeMinutes, action: #selector(setThreeMinuteRefreshAction(_:)))
-        addCadenceAction(menu, cadence: .fiveMinutes, action: #selector(setFiveMinuteRefreshAction(_:)))
-        addCadenceAction(menu, cadence: .tenMinutes, action: #selector(setTenMinuteRefreshAction(_:)))
 
         menu.addItem(.separator())
-        addAction(menu, title: "打开 Codex 网页额度", action: #selector(openCodexBrowserUsageAction(_:)))
-        addAction(menu, title: "打开 Claude 网页额度", action: #selector(openClaudeBrowserUsageAction(_:)))
-
-        menu.addItem(.separator())
+        if checkingRelease {
+            addDisabled(menu, title: "正在检查更新…")
+        } else {
+            addAction(menu, title: "检查更新…", action: #selector(checkForUpdatesAction(_:)))
+        }
         addAction(menu, title: "退出", action: #selector(quitAction(_:)))
         return menu
     }
@@ -3853,60 +4775,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(item)
     }
 
-    private func addStyleAction(_ menu: NSMenu, title: String, style: VisualizationStyle, action: Selector) {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
-        item.target = self
-        item.state = visualStyle == style ? .on : .off
-        menu.addItem(item)
-    }
-
-    private func addPowerSavingToggle(_ menu: NSMenu) {
-        let item = NSMenuItem(
-            title: "节能模式（睡眠/息屏暂停 · 低电量≥10 分钟）",
-            action: #selector(togglePowerSavingAction(_:)),
-            keyEquivalent: ""
-        )
-        item.target = self
-        item.state = powerSavingEnabled ? .on : .off
-        menu.addItem(item)
-    }
-
-    private func addCadenceAction(_ menu: NSMenu, cadence: RefreshCadence, action: Selector) {
-        let item = NSMenuItem(title: cadence.menuTitle, action: action, keyEquivalent: "")
-        item.target = self
-        item.state = refreshCadence == cadence ? .on : .off
-        menu.addItem(item)
-    }
-
-    private func addStatusModeAction(_ menu: NSMenu, mode: StatusDisplayMode, action: Selector) {
-        let item = NSMenuItem(title: mode.menuTitle, action: action, keyEquivalent: "")
-        item.target = self
-        item.state = statusMode == mode ? .on : .off
-        menu.addItem(item)
-    }
-
-    private func addCodexMetricAction(_ menu: NSMenu, metric: CodexStatusMetric, action: Selector) {
-        let item = NSMenuItem(title: metric.menuTitle, action: action, keyEquivalent: "")
-        item.target = self
-        item.state = codexStatusMetric == metric ? .on : .off
-        menu.addItem(item)
-    }
-
-    private func addClaudeMetricAction(_ menu: NSMenu, metric: ClaudeStatusMetric, action: Selector) {
-        let item = NSMenuItem(title: metric.menuTitle, action: action, keyEquivalent: "")
-        item.target = self
-        item.state = claudeStatusMetric == metric ? .on : .off
-        menu.addItem(item)
-    }
-
-    private static func makeStatusIcon() -> NSImage? {
-        let image = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: "AIQuotaBar")
-        image?.isTemplate = true
-        return image
-    }
-
     private static func makeSplitStatusImage(mood: QuotaMood, claude: String?, codex: String?) -> NSImage {
-        let size = NSSize(width: 63, height: 22)
+        let codexText = "C \(codex ?? "--")"
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
+        let width = ceil((codexText as NSString).size(withAttributes: [.font: font]).width)
+        let size = NSSize(width: max(63, width + 21), height: 22)
         return NSImage(size: size, flipped: true) { rect in
             NSColor.clear.setFill()
             NSBezierPath(rect: rect).fill()
@@ -3917,13 +4790,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             paragraph.alignment = .left
             paragraph.lineBreakMode = .byClipping
             let attributes: [NSAttributedString.Key: Any] = [
-                .font: NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold),
+                .font: font,
                 .foregroundColor: NSColor.labelColor,
                 .paragraphStyle: paragraph
             ]
 
             let claudeText = "A \(claude ?? "--")"
-            let codexText = "C \(codex ?? "--")"
             (claudeText as NSString).draw(in: NSRect(x: 19, y: 1, width: size.width - 20, height: 10), withAttributes: attributes)
             (codexText as NSString).draw(in: NSRect(x: 19, y: 11, width: size.width - 20, height: 10), withAttributes: attributes)
             return true
@@ -4000,16 +4872,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             brow.line(to: NSPoint(x: rect.minX + rect.width * 0.57, y: rect.minY + rect.height * 0.35))
             brow.stroke()
         }
-    }
-}
-
-extension AppDelegate: NSMenuItemValidation {
-    /// 「本次读取详情…」只有在已保存过 snapshot 时可用；其它菜单项维持原有启用状态。
-    func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
-        if menuItem.action == #selector(showReadDetailsAction(_:)) {
-            return snapshot != nil
-        }
-        return true
     }
 }
 
@@ -4160,20 +5022,139 @@ enum SelfTestFixture {
 }
 
 enum SelfTest {
-    static func run() -> Int32 {
+    /// Use an isolated preferences domain and construct the menu without
+    /// starting the app delegate or acquiring any browser permissions.
+    @MainActor private static func testAppearanceAndMenu(_ reporter: TestReporter, rootDirectory: String) {
+        reporter.group("外观与精简菜单")
+        let domain = "com.local.aiquotabar.test." + URL(fileURLWithPath: rootDirectory).lastPathComponent
+        guard let defaults = UserDefaults(suiteName: domain) else {
+            reporter.check("可以创建隔离偏好域", false)
+            return
+        }
+        defaults.removePersistentDomain(forName: domain)
+        defer { defaults.removePersistentDomain(forName: domain) }
+        reporter.equal("无外观配置默认跟随系统", QuotaAppearance.load(from: defaults), .system)
+        defaults.set("invalid", forKey: QuotaAppearance.preferenceKey)
+        reporter.equal("无效配置回退到跟随系统", QuotaAppearance.load(from: defaults), .system)
+        for mode in QuotaAppearance.allCases {
+            mode.save(to: defaults)
+            reporter.equal("保存并重新读取 \(mode.rawValue)", QuotaAppearance.load(from: defaults), mode)
+        }
+        reporter.check("跟随系统不强制指定外观", QuotaAppearance.system.override == nil)
+        reporter.check("浅色使用 Aqua", QuotaAppearance.light.override?.name == .aqua)
+        reporter.check("深色使用 Dark Aqua", QuotaAppearance.dark.override?.name == .darkAqua)
+        reporter.equal("浮条字号默认 14 pt", QuotaRailTextSize.load(from: defaults), .standard)
+        reporter.equal("圆环默认 4 pt", QuotaRailRingWeight.load(from: defaults), .standard)
+        defaults.set(16, forKey: QuotaRailTextSize.key)
+        defaults.set(6, forKey: QuotaRailRingWeight.key)
+        reporter.equal("恢复保存的浮条字号", QuotaRailTextSize.load(from: defaults), .large)
+        reporter.equal("恢复保存的圆环粗细", QuotaRailRingWeight.load(from: defaults), .thick)
+        let delegate = AppDelegate()
+        let menu = delegate.makeMenu()
+        withExtendedLifetime(delegate) {
+            let titles = menu.items.map(\.title)
+            let routedActions = ["设置…", "立即刷新", "检查更新…", "退出"]
+            reporter.check("设置、刷新与退出仍可直接使用", routedActions.allSatisfy { title in
+                guard let item = menu.item(withTitle: title) else { return false }
+                return item.action != nil && item.target === delegate
+            })
+            reporter.check("菜单未重复展示频率及图形设置",
+                           !titles.contains("每 5 分钟刷新") && !titles.contains("长条视图"))
+            reporter.check("原生右键菜单不重复绘制额度面板", menu.items.allSatisfy { $0.view == nil })
+            let settings = delegate.makeSettingsWindow()
+            guard let content = settings.window?.contentView else {
+                reporter.check("设置窗口存在内容视图", false)
+                return
+            }
+            content.layoutSubtreeIfNeeded()
+            @MainActor func descendants(_ view: NSView) -> [NSView] {
+                view.subviews.flatMap { [$0] + descendants($0) }
+            }
+            let controls = descendants(content).compactMap { $0 as? NSControl }
+                .filter { $0 is NSButton }
+            reporter.check("设置包含调序及其他设置控件", controls.count >= 12)
+            reporter.check("设置包含检查更新", controls.contains { ($0 as? NSButton)?.title == "检查更新…" })
+            reporter.check("常规设置不再打开独立接入窗口", !controls.contains { ($0 as? NSButton)?.title == "接入额度…" })
+            reporter.check("读取诊断改从设置进入", controls.contains { ($0 as? NSButton)?.title == "读取诊断…" })
+            reporter.check("所有原生设置控件均位于窗口边界内", controls.allSatisfy {
+                let rect = content.convert($0.bounds, from: $0)
+                return rect.width > 0 && rect.height > 0 && content.bounds.contains(rect)
+            })
+            reporter.check("重新打开沿用同一个设置窗口", delegate.makeSettingsWindow() === settings)
+            settings.selectTab(QuotaSetupWindow.tabTitle)
+            content.layoutSubtreeIfNeeded()
+            let sourceButtons = descendants(content).compactMap { $0 as? NSButton }
+            reporter.equal("在原设置窗口选择额度来源页", settings.selectedTab, QuotaSetupWindow.tabTitle)
+            reporter.check("额度来源页直接包含批量接入和权限入口",
+                           ["一键检测并接入", "打开辅助功能设置…"].allSatisfy { title in
+                               sourceButtons.contains { $0.title == title }
+                           })
+            reporter.check("完整版额度来源页控件均位于窗口内", sourceButtons.allSatisfy {
+                let box = content.convert($0.bounds, from: $0)
+                return box.width > 0 && box.height > 0 && content.bounds.contains(box)
+            })
+        }
+    }
+
+    private static func testReleaseUpdate(_ reporter: TestReporter) {
+        reporter.group("手动检查 GitHub 正式版")
+        func evaluate(_ tag: String, installed: String = "0.2.24", draft: Bool = false,
+                      prerelease: Bool = false) -> ReleaseUpdate.Outcome? {
+            let object: [String: Any] = [
+                "tag_name": tag, "draft": draft, "prerelease": prerelease,
+                "html_url": "https://example.invalid/not-an-official-release"
+            ]
+            return try? ReleaseUpdate.evaluate(JSONSerialization.data(withJSONObject: object),
+                                               status: 200, installed: installed)
+        }
+        let url = "https://github.com/jixuan-skylake/TokenViewer/releases/tag/v0.2.25"
+        reporter.equal("新版只使用固定仓库的发布页", evaluate("v0.2.25"),
+                       .newer(tag: "v0.2.25", page: URL(string: url)!))
+        reporter.equal("本机较新不推荐降级", evaluate("v0.2.18"), .noNewerStableRelease(tag: "v0.2.18"))
+        reporter.equal("相同版本不提示更新", evaluate("v0.2.24"), .noNewerStableRelease(tag: "v0.2.24"))
+        reporter.check("版本按数字而非字符串排序", evaluate("v0.10.0", installed: "0.9.99") !=
+                       .noNewerStableRelease(tag: "v0.10.0") && evaluate("v0.10.0", installed: "0.9.99") != nil)
+        reporter.equal("忽略草稿", evaluate("v0.3.0", draft: true), .noPublicStableRelease)
+        reporter.equal("忽略预发布", evaluate("v0.3.0-rc.1", prerelease: true), .noPublicStableRelease)
+        for invalid in ["v0.3", "v01.3.0", "v0.3.0-rc.1", "v0.3.0/../../", "v0.3.0%2F", "v0.３.0"] {
+            reporter.check("拒绝非正式版本标签 \(invalid)", evaluate(invalid) == nil)
+        }
+        reporter.equal("未找到公开版本时不会声称已是最新版",
+                       try? ReleaseUpdate.evaluate(Data(), status: 404, installed: "0.2.24"), .noPublicStableRelease)
+        for invalid in [200, 403, 429, 500] {
+            reporter.check("HTTP \(invalid) 不伪造版本结果",
+                           (try? ReleaseUpdate.evaluate(Data(), status: invalid, installed: "0.2.24")) == nil)
+        }
+    }
+
+    @MainActor static func run() -> Int32 {
         let reporter = TestReporter()
         let rootDirectory = NSTemporaryDirectory() + "AIQuotaBar-selftest-\(getpid())"
         setenv("AIQUOTABAR_CACHE_FILE", rootDirectory + "/shared-cache.json", 1)
         try? FileManager.default.createDirectory(atPath: rootDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(atPath: rootDirectory) }
 
-        print("AIQuotaBar 本地回归测试 \(appVersion)")
+        print("\(appName) 本地回归测试 \(appVersion)")
         print("临时目录: \(rootDirectory)")
 
         testUsageCache(reporter, rootDirectory: rootDirectory)
         testReviewFixes(reporter, rootDirectory: rootDirectory)
         testTimestampParsing(reporter)
         testScheduler(reporter)
+        testAppearanceAndMenu(reporter, rootDirectory: rootDirectory)
+        testQuotaSetup(reporter)
+        testAntigravityQuota(reporter)
+        testLocalQuota(reporter)
+        reporter.equal("额度顺序移动、持久化和恢复默认", QuotaProviderOrder.selfTest(), [])
+        reporter.equal("浮条详细指标可点击选择", QuotaRailDetail.metricSelectionSelfTest(), [])
+        let orderDomain = "com.local.aiquotabar.selftest.order.\(UUID().uuidString)"
+        if let orderDefaults = UserDefaults(suiteName: orderDomain) {
+            reporter.equal("额度弹层按偏好排列原生视图", QuotaPopover.providerOrderSelfTest(defaults: orderDefaults), [])
+            reporter.equal("原生设置调序按钮移动并保存", QuotaSettingsWindow.providerOrderSelfTest(defaults: orderDefaults), [])
+            orderDefaults.removePersistentDomain(forName: orderDomain)
+        }
+        testReleaseUpdate(reporter)
+        testGlassSurfaces(reporter, rootDirectory: rootDirectory)
         testShell(reporter)
         testChromeInstanceSelection(reporter)
         testChromeDiscoveryObservations(reporter)
@@ -4195,8 +5176,399 @@ enum SelfTest {
         testReadDetailsEntry(reporter)
         testVersionConsistency(reporter)
         testDefaults(reporter)
+        KimiDSHSelfTests.run(reporter)
 
         return reporter.finish()
+    }
+
+    /// Focused Kimi/DSH suite for red/green iterations; `--self-test` runs it too.
+    @MainActor static func runKimiDSH() -> Int32 {
+        let reporter = TestReporter()
+        print("\(appName) Kimi/DSH 聚焦测试 \(appVersion)")
+        KimiDSHSelfTests.run(reporter)
+        return reporter.finish()
+    }
+
+    /// Exercise the same AppKit views packaged in the app using only synthetic
+    /// readings. No window is ordered front; no status bar or login is changed.
+    @MainActor private static func testGlassSurfaces(_ reporter: TestReporter, rootDirectory: String) {
+        reporter.group("毛玻璃弹层与贴边浮条")
+        for dark in [false, true] {
+            let alpha = QuotaRailTint.color(isDark: dark).alphaComponent
+            reporter.check("浮条底色不遮蔽原生毛玻璃 \(dark ? "深色" : "浅色")", alpha > 0 && alpha <= 0.33)
+        }
+        let meter = NSRect(x: 1, y: 2, width: 8, height: 40)
+        reporter.equal("侧边进度从底部开始向上填充", LinearQuotaMeter.portion(of: meter, fraction: 0.25, vertical: true),
+                       NSRect(x: 1, y: 2, width: 8, height: 10))
+        reporter.equal("水平进度保持从左到右", LinearQuotaMeter.portion(of: meter, fraction: 0.25, vertical: false),
+                       NSRect(x: 1, y: 2, width: 2, height: 40))
+        if let data = QuotaRailMask.image.tiffRepresentation, let mask = NSBitmapImageRep(data: data) {
+            let x = mask.pixelsWide - 1
+            let y = mask.pixelsHigh - 1
+            let transparentCorners = [(0, 0), (x, 0), (0, y), (x, y)].allSatisfy {
+                mask.colorAt(x: $0.0, y: $0.1)?.alphaComponent == 0
+            }
+            reporter.check("毛玻璃遮罩四角透明且中心不透明", transparentCorners &&
+                           mask.colorAt(x: x / 2, y: y / 2)?.alphaComponent == 1)
+        } else {
+            reporter.check("可以检查毛玻璃遮罩像素", false)
+        }
+        let frame = NSRect(x: -1200, y: 24, width: 1170, height: 800)
+        let intended = NSRect(x: frame.midX - 44, y: frame.midY - 51, width: 88, height: 102)
+        for (edge, point) in [
+            (QuotaRailPlacement.Edge.left, NSPoint(x: frame.minX, y: frame.midY)),
+            (.right, NSPoint(x: frame.maxX, y: frame.midY)),
+            (.bottom, NSPoint(x: frame.midX, y: frame.minY)),
+            (.top, NSPoint(x: frame.midX, y: frame.maxY))
+        ] {
+            let placement = QuotaRailPlacement.snapped(intended, near: point, in: frame)
+            let snapped = placement.frame(in: frame)
+            reporter.equal("边缘判定 \(edge.rawValue)", placement.edge, edge)
+            reporter.check("方向正确且不出屏 \(edge.rawValue)", frame.contains(snapped) &&
+                           (placement.edge.horizontal ? snapped.width > snapped.height : snapped.height > snapped.width))
+            reporter.equal("吸边后留 8 点间距 \(edge.rawValue)", [
+                QuotaRailPlacement.Edge.left: snapped.minX - frame.minX,
+                .right: frame.maxX - snapped.maxX, .top: frame.maxY - snapped.maxY,
+                .bottom: snapped.minY - frame.minY
+            ][edge], 8)
+        }
+        let statusGlyph = QuotaMenuGlyph.make()
+        reporter.check("菜单栏图标是系统着色模板", statusGlyph.isTemplate)
+        reporter.equal("S3 使用 18 点菜单栏坐标", statusGlyph.size, NSSize(width: 18, height: 18))
+        let tiny = NSRect(x: 10, y: 10, width: 78, height: 165)
+        let adapted = QuotaRailPlacement().frame(in: tiny)
+        reporter.check("可用区域偏小时浮条不会被放到屏外", tiny.contains(adapted))
+
+        let sample = Snapshot(updatedAt: Date(), cards: [
+            QuotaCard(provider: "Claude 网页额度", headline: "Synthetic", details: [], status: .warning,
+                      remainingUSD: nil, statusBarHint: "91%",
+                      progress: [.init(label: "All models", percent: 91, valueText: "91%", detail: nil)],
+                      reusedAt: Date(timeIntervalSince1970: 10),
+                      note: "上次成功值"),
+            QuotaCard(provider: "Codex 网页额度", headline: "Synthetic", details: [], status: .ok,
+                      remainingUSD: nil, statusBarHint: "0%",
+                      progress: [.init(label: "每周使用限额", percent: 0, valueText: "0%", detail: nil)])
+        ])
+        let readings = QuotaRailReadings(snapshot: sample, claude: .allModels, codex: .weekly)
+        reporter.check("沿用旧的 Claude 数值单独标记", readings.claude?.isPrevious == true)
+        reporter.check("真实 0 与未知不同", readings.codex?.fraction == 0)
+        func codexSample(weekly: Double?, balance: Decimal?) -> Snapshot {
+            let metrics = weekly.map { [
+                QuotaProgress(label: CodexStatusMetric.weekly.label, percent: $0, valueText: "0%", detail: nil)
+            ] } ?? []
+            return Snapshot(updatedAt: sample.updatedAt, cards: [
+                QuotaCard(provider: QuotaRailProvider.codex.key, headline: "Synthetic", details: [],
+                          status: .ok, remainingUSD: nil, statusBarHint: nil, progress: metrics,
+                          codexCreditsBalance: balance)
+            ])
+        }
+        let depleted = codexSample(weekly: 0, balance: 14779)
+        let promoted = QuotaRailReadings(snapshot: depleted, claude: .allModels, codex: .weekly).codex
+        reporter.check("Codex 周额度确认为零时，用精确余额替换读数；不把 Credits 当进度条",
+                       promoted?.text == "14.8K" && promoted?.fraction == nil &&
+                       promoted?.exactCredits == depleted.codexCard?.codexCreditsText &&
+                       depleted.codexDisplayHint(metric: .weekly) == promoted?.exactCredits &&
+                       depleted.codexHint(metric: .weekly) == "0%" &&
+                       PenQuotaView.additionalQuotaHeight(depleted) == 0)
+        let partial = codexSample(weekly: 0.01, balance: 14779)
+        let unknown = codexSample(weekly: nil, balance: 14779)
+        let emptyCredits = codexSample(weekly: 0, balance: 0)
+        reporter.check("Codex 周额度正数即便显示舍入为零、未知、或 Credits 为零均不切换",
+                       [partial, unknown, emptyCredits].allSatisfy {
+                           $0.codexCard?.codexCreditsTakeover == nil &&
+                           $0.codexCard?.codexSupplementalCreditsText != nil &&
+                           $0.codexDisplayHint(metric: .weekly) == $0.codexHint(metric: .weekly)
+                       })
+        let competing = Snapshot(updatedAt: depleted.updatedAt, cards: depleted.cards + [
+            QuotaCard(provider: QuotaRailProvider.claude.key, headline: "Synthetic", details: [],
+                      status: .ok, remainingUSD: nil, statusBarHint: nil,
+                      progress: [.init(label: ClaudeStatusMetric.allModels.label, percent: 0.4,
+                                       valueText: "0%", detail: nil)])
+        ])
+        reporter.equal("最低额度比较原始百分比，Codex 耗尽胜出时显示 Credits",
+                       competing.statusTitle(mode: .lowest, codexMetric: .weekly, claudeMetric: .allModels),
+                       "AI C \(promoted?.exactCredits ?? "")")
+        reporter.check("选中的 Claude 指标缺失时不换成别的百分比",
+                       QuotaRailReadings(snapshot: sample, claude: .currentSession, codex: .weekly).claude == nil)
+        let passive = Snapshot(updatedAt: Date(), cards: [
+            QuotaCard(provider: QuotaRailProvider.claude.key, headline: "Synthetic", details: [], status: .warning,
+                      remainingUSD: nil, statusBarHint: nil, progress: sample.cards[0].progress,
+                      note: "可能延迟", quotaSourceLabel: LocalQuota.claudeLabel)
+        ])
+        reporter.equal("Claude 被动读数有提示，但不会被标成沿用值",
+                       QuotaRailReadings(snapshot: passive, claude: .allModels, codex: .weekly).claude?.isPrevious, false)
+
+        var refreshCount = 0
+        let surface = QuotaPopover(refresh: { refreshCount += 1 }, settings: {}, toggleRail: {})
+        let domain = "com.local.aiquotabar.test.rail." + URL(fileURLWithPath: rootDirectory).lastPathComponent
+        guard let defaults = UserDefaults(suiteName: domain) else {
+            reporter.check("可以创建隔离浮条偏好", false)
+            return
+        }
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let rail = QuotaRail(defaults: defaults, close: {})
+        for mode in [QuotaAppearance.dark, .light, .system] {
+            surface.update(snapshot: sample, style: .bars, refreshing: false,
+                           cadence: "测试", railEnabled: false, appearance: mode, maximumHeight: 245)
+            rail.update(claude: readings.claude, codex: readings.codex, appearance: mode)
+            reporter.check("弹层及浮条正确应用外观 \(mode.rawValue)",
+                           surface.popover.appearance?.name == (mode.override ?? NSApp.effectiveAppearance).name
+                           && rail.panel.appearance?.name == mode.override?.name)
+        }
+        reporter.equal("额度内容较长时限制弹层高度", surface.popover.contentSize.height, 245)
+        reporter.equal("Pen 原尺寸的弹层宽度", surface.popover.contentSize.width, 380)
+        surface.update(snapshot: sample, style: .bars, refreshing: false,
+                       cadence: "测试", railEnabled: true, appearance: .system, maximumHeight: 600)
+        // 0.2.41 adds fixed Kimi Code and DSH wallet rows (322 → 392 pt artboard).
+        reporter.equal("Pen 原尺寸的弹层高度", surface.popover.contentSize.height, 526)
+        reporter.check("弹层沿用系统材质，浮条使用窗口后方材质",
+                       surface.popover.contentViewController?.view != nil
+                       && (rail.panel.contentView as? NSVisualEffectView)?.blendingMode == .behindWindow)
+        reporter.check("浮条不作为普通激活窗口", rail.panel.styleMask.contains(.nonactivatingPanel))
+        let gravity = QuotaCard(provider: AntigravityQuota.cardKey, headline: "", details: [], status: .ok,
+                                remainingUSD: nil, statusBarHint: nil,
+                                progress: [.init(label: "Gemini 4 Argon · 每周", percent: 0, valueText: "0%", detail: nil)])
+        let discovered = Snapshot(updatedAt: Date(), cards: sample.cards + [gravity])
+        rail.update(claude: readings.claude, codex: readings.codex, appearance: .system, snapshot: discovered)
+        reporter.equal("首次读到的 Antigravity 自动加入浮条，零额度也加入", rail.activeProviders, [.claude, .codex, .antigravity])
+        reporter.equal("新增卡片默认可选仅有周额度的模型", QuotaRailProvider.antigravity.preferredMetric(in: discovered, label: nil)?.label,
+                       "Gemini 4 Argon · 每周")
+        reporter.equal("应用外观和更新 UI 不触发刷新", refreshCount, 0)
+    }
+
+    private static func testAntigravityQuota(_ reporter: TestReporter) {
+        let usage = """
+        {"status":"SUCCESS","num_turns":0,"conversation_id":"","command":{"name":"usage","data":{"groups":[
+          {"name":"Gemini Models","buckets":[{"id":"week","window":"weekly","remaining_fraction":0.5}]},
+          {"name":"Gemini 4 Argon","buckets":[{"id":"argon","window":"weekly","remaining_fraction":0,"reset_time":"2026-12-05T00:00:00.123Z"}]},
+          {"name":"Future group","buckets":[{"id":"future","window":"5h","remaining_fraction":0.8},
+              {"id":"disabled","window":"weekly","remaining_fraction":1,"disabled":true}]}
+        ]}}}
+        """
+        func parse(_ json: String) -> QuotaCard? { AntigravityCLIQuota.parse(Data(json.utf8)) }
+        let cli = parse(usage)
+        reporter.equal("CLI 保留动态组及只有周额度的 Argon", cli?.progress.map(\.label),
+                       ["Gemini · 每周", "Gemini 4 Argon · 每周", "Future group · 五小时"])
+        reporter.check("真实 0% 和毫秒重置时间", cli?.progress[1].percent == 0 && cli?.progress[1].detail != nil)
+        reporter.check("浮条使用原始比例而不是地区化文本",
+                       QuotaRailReadings.Value(text: "12,5%", isPrevious: false, rawFraction: 0.125).fraction == 0.125)
+        reporter.check("独立 CLI 进程测试：卡住时有界退出", AntigravityCLIQuota.timeoutSelfTest())
+        reporter.check("拒绝模型回合、会话和重复桶",
+                       parse(usage.replacingOccurrences(of: "\"num_turns\":0", with: "\"num_turns\":1")) == nil
+                       && parse(usage.replacingOccurrences(of: "\"conversation_id\":\"\"", with: "\"conversation_id\":\"other\"")) == nil
+                       && parse(usage.replacingOccurrences(of: "\"id\":\"argon\"", with: "\"id\":\"week\"")) == nil)
+        reporter.equal("刷新失效显示上次值", cli.flatMap { AntigravityQuota.previous($0).reusedAt }, cli?.confirmedAt)
+        reporter.group("Antigravity 桌面额度")
+        let g = ["剩余每周限制 3 天 12 小时后刷新 63%", "剩余五小时限制 2 小时 18 分钟后刷新 87%"]
+        let other = ["Weekly Limit Remaining 100%", "Five Hour Limit Remaining 0%"]
+        let card = try? AntigravityQuota.card([.gemini: g, .claudeGPT: other])
+        reporter.equal("保留两组四个独立读数", card?.progress.map(\.percent), [87, 63, 0, 100])
+        reporter.equal("保留当前读数旁的重置说明", card?.progress.first?.detail, "2 小时 18 分钟后刷新")
+        reporter.equal("两组显示顺序一致", AntigravityQuota.summary(.claudeGPT, card: card), "Claude/GPT  0% / 100%")
+        let split = ["剩余每周限制", "3 天 12 小时后刷新", "63%", "剩余五小时限制", "87%"]
+        reporter.equal("可配对桌面拆开的同一额度行",
+                       AntigravityQuota.metrics(group: .gemini, rows: split)?.map(\.percent), [87, 63])
+        reporter.check("遇到无关控件文本不跳跃配对",
+                       AntigravityQuota.metrics(group: .gemini, rows: ["剩余每周限制", "API Credits", "63%",
+                                                                      "剩余五小时限制", "87%"]) == nil)
+        reporter.check("额外百分比使模型组无效",
+                       AntigravityQuota.metrics(group: .gemini, rows: split + ["81%"]) == nil)
+        reporter.check("拒绝重复窗口读数", (try? AntigravityQuota.card([.gemini: g + [g[0]]])) == nil)
+        reporter.check("不借另一组的周读数", (try? AntigravityQuota.card([.gemini: [g[1]], .claudeGPT: other])) == nil)
+        reporter.check("不把失真数字折成 100%", (try? AntigravityQuota.card([.gemini: [g[0], "剩余五小时限制 101%"]])) == nil)
+        reporter.check("不把混入的额度或余额当成额度窗口",
+                       (try? AntigravityQuota.card([.gemini: [g[0], "AI credits 95%"]])) == nil)
+        reporter.check("拒绝把已用百分比当剩余", (try? AntigravityQuota.card([.gemini: [g[0], "Five hour used 95%"]])) == nil)
+        let view = PenQuotaView(snapshot: card.map { Snapshot(updatedAt: Date(), cards: [$0]) },
+                                page: .quotas, style: .rings, installed: [.antigravity])
+        reporter.check("主面板公布四个真实字段及读数时间",
+                       ["Gemini · 五小时 87%", "Gemini · 每周 63%", "Claude/GPT · 五小时 0%",
+                        "Claude/GPT · 每周 100%", "读取于"].allSatisfy { view.accessibilityLabel()?.contains($0) == true })
+    }
+
+    @MainActor private static func testQuotaSetup(_ reporter: TestReporter) {
+        reporter.group("设置中的额度来源")
+        let discovered = QuotaSetupWindow.DesktopProvider.installed { id in
+            id == "com.deepseek.dsh" ? URL(fileURLWithPath: "/Applications/Example.app") : nil
+        }
+        reporter.equal("只识别 Launch Services 找到的桌面端", discovered, [.deepSeek])
+        reporter.equal("检测成功不冒充额度接入", QuotaSetupWindow.DesktopProvider.deepSeek.availability(in: discovered),
+                       "已安装 · 未接入")
+        reporter.check("仅新的安装自动弹出引导", QuotaSetupWindow.shouldShow(configExists: false, wasShown: false)
+                       && !QuotaSetupWindow.shouldShow(configExists: true, wasShown: false)
+                       && !QuotaSetupWindow.shouldShow(configExists: false, wasShown: true))
+        var verifies = 0
+        var settingsOpens = 0
+        let host = QuotaSettingsWindow(size: NSSize(width: 560, height: 660))
+        let setup = QuotaSetupWindow(host: host, verify: { verifies += 1 },
+                                     openAccessibility: { settingsOpens += 1 })
+        host.selectTab(QuotaSetupWindow.tabTitle)
+        setup.update(snapshot: nil, checking: false, installed: [.antigravity], trusted: false)
+        guard let content = host.window?.contentView else { return reporter.check("原生设置窗口存在", false) }
+        content.layoutSubtreeIfNeeded()
+        func descendants(_ view: NSView) -> [NSView] {
+            view.subviews.flatMap { [$0] + descendants($0) }
+        }
+        let views = descendants(content)
+        let controls = views.compactMap { $0 as? NSButton }
+        reporter.check("引导完整可见", !controls.isEmpty && views.compactMap { $0 as? NSTextField }.allSatisfy {
+            content.bounds.contains(content.convert($0.bounds, from: $0))
+        } && controls.allSatisfy {
+            content.bounds.contains(content.convert($0.bounds, from: $0))
+        })
+        for button in controls where button.title == "一键检测并接入" || button.title == "打开辅助功能设置…" {
+            button.performClick(nil)
+        }
+        reporter.check("额度来源不提供网页或登录操作", !controls.contains {
+            $0.title.contains("网页") || $0.title.contains("登录")
+        })
+        reporter.equal("批量接入按钮触发一次读取", verifies, 1)
+        reporter.equal("缺权限时按钮只开启设置入口", settingsOpens, 1)
+        let permissionButton = controls.first { $0.title == "打开辅助功能设置…" }
+        setup.update(snapshot: nil, checking: true, installed: [.antigravity], trusted: true)
+        reporter.check("回到应用重新核权限，已授权时隐藏权限请求行为", permissionButton?.isEnabled == false)
+        reporter.check("正在批量检测时禁用重复点击",
+                       controls.first { $0.title == "正在检测…" }?.isEnabled == false)
+        let provider = QuotaRailProvider.claude.key
+        let fresh = QuotaCard(provider: provider, headline: "", details: [], status: .ok, remainingUSD: nil,
+                              statusBarHint: "0%", progress: [.init(label: "All models", percent: 0, valueText: "0%", detail: nil)],
+                              confirmedAt: Date())
+        let historic = QuotaCard(provider: provider, headline: "", details: [], status: .warning, remainingUSD: nil,
+                                 statusBarHint: "0%", progress: fresh.progress, note: "stale")
+        reporter.equal("真实零额度仍是读到", QuotaSetupWindow.quotaStatus(for: provider, in: .init(updatedAt: Date(), cards: [fresh])), "已读到额度")
+        reporter.equal("缓存不等于本轮接入成功", QuotaSetupWindow.quotaStatus(for: provider, in: .init(updatedAt: Date(), cards: [historic])), "沿用上次额度")
+        reporter.equal("无记录表示尚未验证", QuotaSetupWindow.quotaStatus(for: provider, in: nil), "尚未验证")
+
+        let guide = QuotaOnboarding(appearance: .system)
+        func guideButtons() -> [NSButton] {
+            guide.window?.contentView.map { descendants($0).compactMap { $0 as? NSButton } } ?? []
+        }
+        func guideFits() -> Bool {
+            guard let root = guide.window?.contentView else { return false }
+            root.layoutSubtreeIfNeeded()
+            return descendants(root).filter { $0 is NSControl }.allSatisfy {
+                let rect = root.convert($0.bounds, from: $0)
+                return !rect.isEmpty && root.bounds.contains(rect)
+            }
+        }
+        let permissionPending = QuotaOnboardingReport(codex: true, claude: true,
+                                                       hasAntigravity: true, failure: .permission)
+        reporter.equal("首屏是检测步骤", guide.step, .discover)
+        reporter.check("首屏控件不超出窗口", guideFits())
+        reporter.check("首屏可检测或跳过", ["检测本机来源", "暂时跳过"].allSatisfy { title in
+            guideButtons().contains { $0.title == title }
+        })
+        guide.receive(permissionPending, trusted: false)
+        reporter.equal("检测后结果不把待授权计入", permissionPending.count, 2)
+        reporter.equal("结果要求正确的系统授权", permissionPending.next(trusted: false), .permission)
+        reporter.check("授权分支控件不超出窗口", guideFits())
+        reporter.check("没有条目时可打开系统设置及复制当前路径",
+                       ["打开系统设置", "复制当前 App 路径", "请求辅助功能授权…"].allSatisfy { title in
+                           guideButtons().contains { $0.title == title }
+                       })
+        guide.update(checking: false, trusted: true)
+        reporter.check("授权后下一步是打开模型页并重新检测", ["打开 Antigravity", "重新检测"].allSatisfy { title in
+            guideButtons().contains { $0.title == title }
+        })
+        var desktopRetries = 0
+        guide.onReadDesktop = { desktopRetries += 1 }
+        guideButtons().first { $0.title == "重新检测" }?.performClick(nil)
+        reporter.equal("授权后重试原桌面来源，不绕回 CLI", desktopRetries, 1)
+        var unreadableDesktop = permissionPending
+        unreadableDesktop.failure = .ambiguous
+        guide.receive(unreadableDesktop, trusted: true)
+        guideButtons().first { $0.title == "重新检测" }?.performClick(nil)
+        reporter.equal("桌面版式未识别时也重试原来源", desktopRetries, 2)
+        let cliFailed = QuotaOnboardingReport(codex: true, claude: true, hasAntigravity: true, failure: .cliUnavailable)
+        reporter.equal("CLI 失败不冒充辅助功能未授权", cliFailed.next(trusted: false), .checkAgain)
+        guideButtons().first { $0.title == "继续" }?.performClick(nil)
+        reporter.equal("可继续使用，不强制全部接入", guide.step, .finish)
+        reporter.check("完成页控件不超出窗口", guideFits())
+        reporter.check("最后一步可打开菜单栏额度", guideButtons().contains { $0.title == "查看额度" })
+    }
+
+    private static func testLocalQuota(_ reporter: TestReporter) {
+        reporter.group("本机订阅额度与网页备用")
+        let now = 1_796_180_000
+        func receipt(_ source: String = "claude-code-statusline", age: Int = 30,
+                     weekly: Double? = 91, weeklyReset: Int? = nil, session: Double? = nil,
+                     credits: String? = nil) -> Data {
+            func window(_ remaining: Double, reset: Int) -> [String: Any] {
+                ["status": "available", "usedPercent": 100 - remaining,
+                 "remainingPercent": remaining, "resetsAt": reset]
+            }
+            var windows: [String: Any] = [:]
+            if let weekly { windows["weekly"] = window(weekly, reset: weeklyReset ?? now + 86_400) }
+            if let session { windows["session"] = window(session, reset: now + 3_600) }
+            var document: [String: Any] = [
+                "schemaVersion": 1, "source": source, "receivedAt": now - age, "accountBinding": "unverified",
+                "freshness": source == "codex-app-server" ? "query-response" : "unverified", "windows": windows
+            ]
+            if let credits { document["codexCreditsBalance"] = credits }
+            return (try? JSONSerialization.data(withJSONObject: document)) ?? Data()
+        }
+        func claude(_ data: [Data], metric: ClaudeStatusMetric = .allModels) -> QuotaCard? {
+            LocalQuota.claudeCard(from: data.compactMap { try? JSONDecoder().decode(LocalQuotaEnvelope.self, from: $0) },
+                                  now: now, metric: metric)
+        }
+        let codex = LocalQuota.codexCard(from: receipt("codex-app-server", weekly: 0), now: now)
+        reporter.equal("Codex 真实零额度保留", codex?.progress.first?.valueText, "0%")
+        let wallet = LocalQuota.codexCard(from: receipt("codex-app-server", weekly: nil, credits: "14779.25"), now: now)
+        reporter.check("额外 Credits 独立于周额度和 API 余额",
+                       wallet?.codexCreditsBalance == Decimal(string: "14779.25") && wallet?.statusBarHint == nil && wallet?.remainingUSD == nil)
+        reporter.equal("确认余额为零不同于余额未返回",
+                       LocalQuota.codexCard(from: receipt("codex-app-server", weekly: nil, credits: "0"), now: now)?.codexCreditsBalance, 0)
+        reporter.check("无效余额不冒充零", LocalQuota.codexCard(from: receipt("codex-app-server", weekly: nil, credits: "-1"), now: now) == nil)
+        reporter.check("Codex 拒绝过期重置",
+                       LocalQuota.codexCard(from: receipt("codex-app-server", weeklyReset: now), now: now) == nil)
+        reporter.check("Codex 不接受 Claude 上报", LocalQuota.codexCard(from: receipt(), now: now) == nil)
+        reporter.check("丢弃已过期 Claude 被动读数", claude([receipt(age: 46 * 60)]) == nil)
+        reporter.check("丢弃未来的接收时间", claude([receipt(age: -60)]) == nil)
+        let passive = claude([receipt(age: 30, weekly: 88), receipt(age: 15, weekly: 91)])
+        reporter.equal("同一重置周期差三点时使用单份最新合格上报", passive?.progress.first?.valueText, "91%")
+        let latestPartial = claude([receipt(age: 30, weekly: 90, session: 80), receipt(age: 15, weekly: 91)])
+        reporter.equal("选中指标可用时不为跨指标完整性退回旧会话", latestPartial?.progress.map(\.valueText), ["91%"])
+        reporter.check("不同重置周期不合并", claude([receipt(), receipt(weeklyReset: now + 600)]) == nil)
+        reporter.check("同周期差距超过三点拒绝", claude([receipt(weekly: 80), receipt()]) == nil)
+        let steady = claude([receipt(age: 12, weekly: 91, session: 68),
+                             receipt(age: 30, weekly: 92, session: 90),
+                             receipt(age: 22, weekly: 91, session: 80)])
+        reporter.equal("当前会话同窗口正常消耗超过三点，保留最新整份上报",
+                       steady?.progress.map(\.valueText), ["91%", "68%"])
+        let rebound = claude([receipt(age: 30, weekly: 92, session: 90),
+                               receipt(age: 22, weekly: 91, session: 68),
+                               receipt(age: 12, weekly: 91, session: 78)])
+        reporter.equal("同窗口大幅分歧且额度反升仍然隐藏当前会话",
+                       rebound?.progress.map(\.valueText), ["91%"])
+        let tied = claude([receipt(age: 20, weekly: 91, session: 90),
+                            receipt(age: 20, weekly: 91, session: 68)])
+        reporter.equal("同秒相互矛盾的上报不可按顺序推断", tied?.progress.map(\.valueText), ["91%"])
+        let noWeeklyAnchor = claude([receipt(age: 30, weekly: nil, session: 90),
+                                      receipt(age: 20, weekly: 91, session: 68)])
+        reporter.equal("没有一致周窗口的会话不能放宽判定", noWeeklyAnchor?.progress.map(\.valueText), ["91%"])
+        let newestWithoutSession = claude([receipt(age: 30, weekly: 92, session: 90),
+                                          receipt(age: 20, weekly: 91, session: 68),
+                                          receipt(age: 10, weekly: 91)])
+        reporter.equal("最新整份周上报缺会话时不拼接旧会话", newestWithoutSession?.progress.map(\.valueText), ["91%"])
+        reporter.check("缺失周额度不会与另一个会话的当次额度拼接",
+                       claude([receipt(), receipt(weekly: nil, session: 70)])?.progress.count == 1)
+        reporter.check("被动读数不标记为浏览器已确认", passive?.confirmedAt == nil && passive?.quotaSourceLabel != nil)
+        reporter.equal("只读本机时不调用 Chrome",
+                       LocalQuota.browserTargets(mode: .localOnly, codex: nil, claude: nil, metric: .allModels, chromeEnabled: true), [])
+        reporter.equal("显式启用网页备用时，本机缺少 Fable 可查 Claude，但不查 Codex",
+                       LocalQuota.browserTargets(mode: .localFirst, codex: codex, claude: passive, metric: .allModels, chromeEnabled: true), [.claude])
+        reporter.equal("备用网页只查本机缺少的一家",
+                       LocalQuota.browserTargets(mode: .localFirst, codex: codex, claude: nil, metric: .allModels, chromeEnabled: true), [.claude])
+        reporter.equal("明确关闭来源不兜底",
+                       LocalQuota.browserTargets(mode: .localFirst, codex: nil, claude: nil, metric: .allModels, chromeEnabled: false), [])
+        let web = QuotaCard(provider: ChromeTargetKind.claude.providerName, headline: "web", details: [], status: .ok,
+                            remainingUSD: nil, statusBarHint: nil,
+                            progress: [.init(label: ClaudeStatusMetric.claudeDesign.label, percent: 72, valueText: "72%", detail: nil)],
+                            confirmedAt: Date())
+        let fallback = LocalQuota.chooseCards(codex: codex, claude: passive, web: [web], targets: [.claude], metric: .claudeDesign)
+        reporter.equal("备用网页按同一家整卡替换，不拼接指标", fallback.last?.progress.map(\.label), [ClaudeStatusMetric.claudeDesign.label])
+        let noFallback = LocalQuota.chooseCards(codex: codex, claude: passive, web: [web], targets: [], metric: .claudeDesign)
+        reporter.equal("本机模式不展示备用网页结果", noFallback.last?.quotaSourceLabel, LocalQuota.claudeLabel)
     }
 
     // MARK: Claude Code 缓存
@@ -4786,7 +6158,7 @@ enum SelfTest {
 
     // MARK: 沿用上次成功
 
-    private static func testWebCardContinuity(_ reporter: TestReporter) {
+    @MainActor private static func testWebCardContinuity(_ reporter: TestReporter) {
         reporter.group("网页沿用上次成功：只信任 confirmedAt，不叠加，不吞错误")
         let delegate = AppDelegate()
         let confirmedAt = Date(timeIntervalSince1970: 1_800_000_000)
@@ -4882,6 +6254,9 @@ enum SelfTest {
             return
         }
         reporter.equal("CFBundleShortVersionString = appVersion", shortVersion, appVersion)
+        reporter.equal("系统展示名称与应用一致", info["CFBundleDisplayName"] as? String, appName)
+        reporter.equal("改名保留应用身份", info["CFBundleIdentifier"] as? String, "com.local.aiquotabar")
+        reporter.equal("改名保留配置目录", ConfigStore().applicationSupportURL.lastPathComponent, "AIQuotaBar")
         reporter.check("CFBundleVersion 是正整数 build 号", (Int(build) ?? 0) > 0, build)
     }
 
@@ -4924,7 +6299,7 @@ enum Benchmark {
             warmRounds = value
         }
 
-        print("AIQuotaBar Benchmark \(appVersion)")
+        print("\(appName) Benchmark \(appVersion)")
         print("统计根目录: \(root)")
         print("说明: 只输出聚合数字与性能指标，不输出任何会话内容。")
 
@@ -4987,7 +6362,7 @@ func runSnapshotAndExit() {
     let semaphore = DispatchSemaphore(value: 0)
     Task {
         let config = ConfigStore().loadOrCreate()
-        let snapshot = await QuotaCollector(config: config).collect()
+        let snapshot = await QuotaCollector(config: config, claudeMetric: .load()).collect()
         let text = SnapshotRenderer.plainText(snapshot)
         FileHandle.standardOutput.write(Data(text.utf8))
         semaphore.signal()
@@ -4995,23 +6370,82 @@ func runSnapshotAndExit() {
     semaphore.wait()
 }
 
+// Private Kimi supervisor modes are matched by position and checked first:
+// their trailing argv belongs to the supervised CLI (for example `--version`)
+// and must never trigger any of the app's own `contains` switches below.
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "--kimi-supervisor" {
+    KimiSupervisedProcess.supervisorMain(CommandLine.arguments)
+}
+if CommandLine.arguments.count > 1 && CommandLine.arguments[1] == "--kimi-supervisor-parent-fixture" {
+    KimiSupervisedProcess.parentFixtureMain(CommandLine.arguments)
+}
+
 if CommandLine.arguments.contains("--version") {
     print("\(appName) \(appVersion)")
     exit(0)
 }
 
+if CommandLine.arguments.contains("--kd-self-test") {
+    exit(MainActor.assumeIsolated { SelfTest.runKimiDSH() })
+}
+
+if CommandLine.arguments.contains("--local-quota-diagnostics") {
+    let entries: [(String, QuotaCard?)] = [
+        ("Codex", LocalQuota.readCodex()), ("Claude", LocalQuota.readClaude(metric: .allModels))
+    ]
+    // Keep diagnostics limited to the same visible quota numbers and labels.
+    for (name, card) in entries {
+        let metrics = card?.progress.map { "\($0.label): \($0.valueText)" }.joined(separator: " · ")
+        print("\(name): \(card?.quotaSourceLabel ?? "不可用")\(metrics.map { " · \($0)" } ?? "")")
+    }
+    exit(entries.allSatisfy { $0.1 == nil } ? 1 : 0)
+}
+
+if CommandLine.arguments.contains("--antigravity-quota-diagnostics") {
+    do {
+        let card = try AntigravityCLIQuota.executable() == nil ? AntigravityQuota.read() : AntigravityCLIQuota.read()
+        for metric in card.progress { print("\(metric.label): \(metric.valueText)") }
+        exit(0)
+    } catch {
+        print((error as? AntigravityQuota.Failure)?.rawValue ?? AntigravityQuota.Failure.ambiguous.rawValue)
+        exit(1)
+    }
+}
+
+if CommandLine.arguments.contains("--check-for-updates") {
+    // Support check using the exact same production query without launching
+    // the app, reading quotas, or disturbing any running instance.
+    Task.detached {
+        do {
+            switch try await ReleaseUpdate.check(installed: appVersion) {
+            case let .newer(tag, page): print("update: \(tag) \(page.absoluteString)")
+            case let .noNewerStableRelease(tag): print("no newer stable release: \(tag) (installed \(appVersion))")
+            case .noPublicStableRelease: print("no public stable release found")
+            }
+            exit(0)
+        } catch {
+            FileHandle.standardError.write(Data("Unable to check GitHub releases.\n".utf8))
+            exit(1)
+        }
+    }
+    dispatchMain()
+}
+
 if CommandLine.arguments.contains("--self-test") {
-    exit(SelfTest.run())
+    exit(MainActor.assumeIsolated { SelfTest.run() })
+}
+
+if CommandLine.arguments.contains("--surface-smoke-test") {
+    exit(MainActor.assumeIsolated { QuotaSurfaceSmoke.run() })
 }
 
 if CommandLine.arguments.contains("--benchmark") {
     exit(Benchmark.run(arguments: CommandLine.arguments))
 }
 
-if CommandLine.arguments.contains("--browser-diagnostics") {
-    // 窄用途诊断：候选 PID / 分类 / 选择结果 / 枚举计数 / 阶段错误 / 事件计数。
-    // 默认不 reload、不执行页面 JavaScript、不输出正文；`--read` 才读取并解析已匹配的额度页。
-    exit(BrowserDiagnosticsCommand.run(arguments: CommandLine.arguments))
+if CommandLine.arguments.contains("--browser-diagnostics") || CommandLine.arguments.contains("--managed-login-smoke-test") {
+    print("Browser quota reading was removed. Use --local-quota-diagnostics.")
+    exit(2)
 }
 
 if CommandLine.arguments.contains("--print-snapshot") {
@@ -5024,9 +6458,11 @@ if singleInstanceLock == nil {
     exit(0)
 }
 
-let app = NSApplication.shared
-let delegate = AppDelegate()
-app.delegate = delegate
-withExtendedLifetime(singleInstanceLock) {
-    app.run()
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    withExtendedLifetime((singleInstanceLock, delegate)) {
+        app.run()
+    }
 }

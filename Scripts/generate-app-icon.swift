@@ -4,9 +4,11 @@ import Foundation
 
 let outputDirectory = CommandLine.arguments.dropFirst().first ?? "Resources"
 let outputURL = URL(fileURLWithPath: outputDirectory, isDirectory: true)
-let sourceURL = outputURL.appendingPathComponent("AIQuotaBarIconSource.png")
-let iconsetURL = outputURL.appendingPathComponent("AIQuotaBar.iconset", isDirectory: true)
-let icnsURL = outputURL.appendingPathComponent("AIQuotaBar.icns")
+// Rasterize the S3 source into every app-icon representation required by
+// iconutil. The caller supplies a build directory, not the source tree.
+let sourceURL = outputURL.appendingPathComponent("TokenViewerIconSource.png")
+let iconsetURL = outputURL.appendingPathComponent("TokenViewer.iconset", isDirectory: true)
+let icnsURL = outputURL.appendingPathComponent("TokenViewer.icns")
 
 let fileManager = FileManager.default
 try fileManager.createDirectory(at: iconsetURL, withIntermediateDirectories: true)

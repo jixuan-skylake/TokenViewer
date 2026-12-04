@@ -20,6 +20,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
 
       - name: Toolchain versions
         run: |
@@ -40,7 +42,7 @@ jobs:
       #
       # 构建用 Makefile 的默认 ad-hoc 签名（CODESIGN_IDENTITY=-）；CI 里没有也不需要证书。
       - name: make test
-        run: make test BUILD_DIR="${{ runner.temp }}/AIQuotaBar-build"
+        run: make test BUILD_DIR="${{ runner.temp }}/TokenViewer-build" DIST_DIR="${{ runner.temp }}/TokenViewer-dist" CODESIGN_IDENTITY=-
 
       # 安装脚本的校验回归。只调用 install-launch-agent.sh --check，在任务私有的临时目录里用
       # 合成的最小 .app 跑；不执行真实安装动作，不碰 runner 的 ~/Applications 或 LaunchAgent。
@@ -54,6 +56,7 @@ jobs:
       # `make -n` 干跑、`--commit-probe`（会真的写文件，走正式落地的同一个函数）、以及
       # 在合成仓库里跑一次故意失败的完整脚本（那棵树没有真实源码，make 在编译前就失败）。
       # 它**不做**完整编译、不打包 DMG、不挂载磁盘镜像、不签名、不安装，也不需要任何
-      # secret 或额外写权限。真实的构建 / 打包 / 挂载校验由维护者在本机完成（见 RELEASING.md）。
+      # secret 或额外写权限。不会获取 Finder 布局依赖。正式 v1.0.0 的打包和只读挂载
+      # 由维护者在本机用已提交的批准清单及预备好的布局环境完成。
       - name: Tests/release_check_test.sh
         run: ./Tests/release_check_test.sh

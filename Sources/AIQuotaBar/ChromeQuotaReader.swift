@@ -42,9 +42,11 @@ final class ChromeReadBudget {
     let deadline: TimeInterval
     private let lock = NSLock()
     private var cancelReason: String?
+    private let callerIsCancelled: () -> Bool
 
-    init(clock: ChromeReadClock, seconds: TimeInterval) {
+    init(clock: ChromeReadClock, seconds: TimeInterval, isCancelled: @escaping () -> Bool = { false }) {
         self.clock = clock
+        callerIsCancelled = isCancelled
         totalSeconds = seconds
         deadline = clock.uptime() + seconds
     }
@@ -71,11 +73,19 @@ final class ChromeReadBudget {
 
     /// 每次事件与睡眠之前调用：已取消或预算耗尽即抛看门狗错误（致命）。
     func checkpoint(_ what: String) throws {
-        if let reason = cancellationReason {
-            throw ChromeEventError(stage: .watchdog, code: nil, message: "\(reason)，不再执行: \(what)")
-        }
+        if let error = cancellationError(what) { throw error }
         if remaining() <= 0 {
             throw ChromeEventError(stage: .watchdog, code: nil, message: "读取预算 \(Int(totalSeconds)) 秒已耗尽，不再执行: \(what)")
+        }
+    }
+
+    func cancellationError(_ what: String) -> ChromeEventError? {
+        // 调用方回调不在预算锁内执行；一旦观察到取消，就锁存为整轮致命错误。
+        if cancellationReason == nil && callerIsCancelled() {
+            cancel(reason: "调用方已取消本轮读取")
+        }
+        return cancellationReason.map {
+            ChromeEventError(stage: .watchdog, code: nil, message: "\($0)，不再执行: \(what)")
         }
     }
 
@@ -140,29 +150,67 @@ enum ChromePageScripts {
         // 所以正则里写死 [0-9]/[ \n]，这里再把解析器那套归一化原样编译进脚本。
         // 换行字符集与 Foundation `CharacterSet.newlines` 对齐（生产链路的 `LineTools` 就按它分行），
         // VT/FF 不能这边当横向空白、那边当换行。
-        let normalized = "t.split('\(BrowserUsageParser.codexObjectReplacement)').join(' ')"
-            + ".replace(/\(BrowserUsageParser.codexLineBreak)+/g,'\\n')"
-            + ".replace(/\(BrowserUsageParser.codexHorizontalSpace)+/g,' ')"
-        // 两端都不加 i 标志：大小写已经展开进正则，没有 case folding 这个变量。
+        let normalized = normalizedText
         switch kind {
         case .codex:
             return "/\(BrowserUsageParser.codexWeeklyRemainingPattern)/.test(\(normalized))"
         case .claude:
-            // 0.2.16：换成 `claudeReadyPattern`（= 解析口径，标题位置取全部指标标题的并集）。
-            // 旧条件是「标题 + 140 字符内 + 任意百分比 + 后缀 used/已使用」：既读不到新页面的前缀式
-            // 「已使用 0%」（Claude 页就绪超时的直接原因），也会跨栏目把「本周 Fable」的数值算进来。
             return "/\(BrowserUsageParser.claudeReadyPattern)/.test(\(normalized))"
         }
     }
 
-    /// 单次 JS 调用同时判断 `document.readyState === 'complete'` 与已支持额度字段，返回 "1" / "0"。
-    static func readinessProbe(for kind: ChromeTargetKind) -> String {
-        "(function(){try{var d=document;if(d.readyState!=='complete'){return '0';}var b=d.body;if(!b){return '0';}var t=b.innerText||'';if("
-            + readinessCondition(for: kind)
-            + "){return '1';}return '0';}catch(e){return '0';}})()"
+    private static var normalizedText: String {
+        "t.split('\(BrowserUsageParser.codexObjectReplacement)').join(' ')"
+            + ".replace(/\(BrowserUsageParser.codexLineBreak)+/g,'\\n')"
+            + ".replace(/\(BrowserUsageParser.codexHorizontalSpace)+/g,' ')"
     }
 
-    static let readScript = "document.body ? document.body.innerText : ''"
+    /// 单次 JS 调用同时判断 `document.readyState === 'complete'` 与已支持额度字段，返回 "1" / "0"。
+    static func readinessProbe(for kind: ChromeTargetKind, verifiedURL: String? = nil) -> String {
+        guardedScript(for: kind, verifiedURL: verifiedURL, fallback: "'0'",
+                      action: "return (\(readinessCondition(for: kind)))?'1':'0';")
+    }
+
+    /// 受管连接入口：仅接受该供应商的已知完整地址，返回解析器可读的额度段或空串。
+    static func readScript(for kind: ChromeTargetKind) -> String {
+        readScript(for: kind, verifiedURL: nil)
+    }
+
+    /// 每个栏目独立使用与 Swift 解析器相同的完整字段规则，只返回匹配块，不返回正文或模糊元数据。
+    static func readScript(for kind: ChromeTargetKind, verifiedURL: String?) -> String {
+        let patterns: [String]
+        switch kind {
+        case .codex: patterns = [BrowserUsageParser.codexWeeklyRemainingPattern]
+        case .claude: patterns = BrowserUsageParser.claudeSectionContracts.map(\.usedPattern)
+        }
+        let matches = patterns.map { "m=/\($0)/.exec(n);if(m){parts.push(m[0]);}" }.joined()
+        return guardedScript(for: kind, verifiedURL: verifiedURL, fallback: "''",
+                             action: "var n=\(normalizedText),m,parts=[];\(matches)return parts.join('\\n');")
+    }
+
+    /// URL 复核与 JS 事件之间仍可能导航。脚本必须先核对实时 href，再访问 document 的任何属性。
+    /// Apple Events 固定到本轮刚复核的完整地址；无外部复核值时只接受明确列出的完整地址。
+    private static func guardedScript(for kind: ChromeTargetKind, verifiedURL: String?, fallback: String, action: String) -> String {
+        let urls: [String]
+        if let verifiedURL {
+            urls = ChromeTargetKind.kind(for: verifiedURL) == kind ? [verifiedURL] : []
+        } else {
+            switch kind {
+            case .codex: urls = [kind.usageURL, BrowserUsageTargets.codexLegacyUsageURL]
+            case .claude: urls = [kind.usageURL, "https://claude.ai/settings/usage"]
+            }
+        }
+        let literals = urls.compactMap { url in
+            (try? JSONEncoder().encode(url)).map { String(decoding: $0, as: UTF8.self) }
+        }
+        guard !literals.isEmpty, literals.count == urls.count else { return fallback }
+        // Use primitive comparisons: an off-target page can override array prototype methods.
+        let mismatch = literals.map { "href!==\($0)" }.joined(separator: "&&")
+        return "(function(){try{var href=location.href;if(\(mismatch)){return \(fallback);}"
+            + "var d=document;if(d.readyState!=='complete'){return \(fallback);}"
+            + "var b=d.body;if(!b){return \(fallback);}var t=b.innerText||'';\(action)"
+            + "}catch(e){return \(fallback);}})()"
+    }
 }
 
 enum ChromeTargetKind: String, CaseIterable, Equatable {
@@ -174,10 +222,6 @@ enum ChromeTargetKind: String, CaseIterable, Equatable {
         if BrowserUsageTargets.isCodexUsageURL(url) { return .codex }
         if BrowserUsageTargets.isClaudeUsageURL(url) { return .claude }
         return nil
-    }
-
-    var probeScript: String {
-        ChromePageScripts.readinessProbe(for: self)
     }
 
     var providerName: String {
@@ -203,18 +247,22 @@ struct ChromeReadOptions: Equatable {
     let settleSeconds: TimeInterval
     /// 等待就绪的全局上限，5…90 秒；整轮只计算一次 deadline。
     let timeoutSeconds: TimeInterval
+    let targetKinds: Set<ChromeTargetKind>
 
-    init(reloadBeforeRead: Bool, reloadWaitSeconds: Double, reloadTimeoutSeconds: Double) {
+    init(reloadBeforeRead: Bool, reloadWaitSeconds: Double, reloadTimeoutSeconds: Double,
+         targetKinds: Set<ChromeTargetKind> = Set(ChromeTargetKind.allCases)) {
         self.reloadBeforeRead = reloadBeforeRead
         settleSeconds = max(0, min(10, reloadWaitSeconds))
         timeoutSeconds = max(5, min(90, reloadTimeoutSeconds))
+        self.targetKinds = targetKinds
     }
 
-    static func from(config: AppConfig) -> ChromeReadOptions {
+    static func from(config: AppConfig, targetKinds: Set<ChromeTargetKind> = Set(ChromeTargetKind.allCases)) -> ChromeReadOptions {
         ChromeReadOptions(
             reloadBeforeRead: config.browserReloadBeforeRead ?? true,
             reloadWaitSeconds: config.browserReloadWaitSeconds ?? 2,
-            reloadTimeoutSeconds: config.browserReloadTimeoutSeconds ?? 30
+            reloadTimeoutSeconds: config.browserReloadTimeoutSeconds ?? 30,
+            targetKinds: targetKinds
         )
     }
 
@@ -419,6 +467,14 @@ final class ChromeQuotaReader {
         var report = ChromeReadReport()
         let started = clock.uptime()
         execute(into: &report)
+        // 最后一条事件若抛错可能跳过传输层的回复检查；发布报告前仍须识别取消。
+        if let error = budget.cancellationError("发布读取结果") {
+            report.fatalError = error
+            for index in report.targets.indices {
+                report.targets[index].page = nil
+                report.targets[index].confirmedAt = nil
+            }
+        }
         // 就绪阶段无论怎样退出都要清掉阶段上限（幂等），避免影响后续读取或下一轮。
         budget.endStage()
         // 不能用 defer 赋值：defer 在 `return report` 拷贝返回值之后才执行，耗时会一直是 0。
@@ -442,9 +498,8 @@ final class ChromeQuotaReader {
 
             var snapshot = try takeSnapshot(into: &report, isFirst: true)
             report.targets = snapshot.tabs.compactMap { tab in
-                ChromeTargetKind.kind(for: tab.url).map {
-                    ChromeTargetReport(kind: $0, tabID: tab.tabID, windowID: tab.windowID, url: tab.url)
-                }
+                guard let kind = ChromeTargetKind.kind(for: tab.url), options.targetKinds.contains(kind) else { return nil }
+                return ChromeTargetReport(kind: kind, tabID: tab.tabID, windowID: tab.windowID, url: tab.url)
             }
             guard !report.targets.isEmpty else { return }
 
@@ -505,7 +560,7 @@ final class ChromeQuotaReader {
                         continue
                     case .skipped:
                         report.targets[index].waiting = false
-                    case .found(let windowID, _):
+                    case .found(let windowID, let url):
                         do {
                             report.targets[index].loadingChecks += 1
                             let loading = try transport.tabLoading(windowID: windowID, tabID: report.targets[index].tabID)
@@ -522,7 +577,7 @@ final class ChromeQuotaReader {
                             let value = try transport.executeJavaScript(
                                 windowID: windowID,
                                 tabID: report.targets[index].tabID,
-                                script: report.targets[index].kind.probeScript,
+                                script: ChromePageScripts.readinessProbe(for: report.targets[index].kind, verifiedURL: url),
                                 purpose: .probe
                             )
                             // 回复晚于页面上限：即使返回 "1" 也不采纳，并停止后续就绪探测。
@@ -576,12 +631,19 @@ final class ChromeQuotaReader {
                         let text = try transport.executeJavaScript(
                             windowID: windowID,
                             tabID: report.targets[index].tabID,
-                            script: ChromePageScripts.readScript,
+                            script: ChromePageScripts.readScript(for: report.targets[index].kind, verifiedURL: url),
                             purpose: .read
                         )
+                        let lines = LineTools.normalize([text], deduplicate: false)
+                        guard !lines.isEmpty else {
+                            report.targets[index].readError = ChromeEventError(
+                                stage: .read, code: nil, message: "正文读取时地址已变化、页面未就绪或未找到已支持的额度字段"
+                            )
+                            continue
+                        }
                         report.targets[index].page = BrowserTextPage(
                             url: url,
-                            lines: LineTools.normalize([text], deduplicate: false),
+                            lines: lines,
                             source: "Chrome DOM (Apple Events JavaScript, PID \(transport.pid))"
                         )
                         report.targets[index].confirmedAt = now()
@@ -725,7 +787,9 @@ enum ChromeQuotaReadService {
         init() {}
     }
 
-    static func run(options: ChromeReadOptions, dependencies: Dependencies = Dependencies()) -> ChromeQuotaReadOutcome {
+    /// 取消回调在读取工作线程的预算检查中执行；调用方应提供线程安全、非阻塞的状态读取。
+    static func run(options: ChromeReadOptions, dependencies: Dependencies = Dependencies(),
+                    isCancelled: @escaping () -> Bool = { false }) -> ChromeQuotaReadOutcome {
         let startedUptime = dependencies.clock.uptime()
         let decision = ChromeInstanceDiscovery.decide(candidates: dependencies.discover())
 
@@ -743,7 +807,7 @@ enum ChromeQuotaReadService {
 
         // 看门狗线程与读取线程共用同一份预算（同一 deadline）：超时后读取线程的下一次事件 / 睡眠必然被拒绝。
         let watchdogSeconds = dependencies.watchdogSecondsOverride ?? options.watchdogSeconds
-        let budget = ChromeReadBudget(clock: dependencies.clock, seconds: watchdogSeconds)
+        let budget = ChromeReadBudget(clock: dependencies.clock, seconds: watchdogSeconds, isCancelled: isCancelled)
         let transport = dependencies.makeTransport(identity, budget)
         let reader = ChromeQuotaReader(transport: transport, clock: dependencies.clock, options: options, budget: budget, now: dependencies.now)
 
@@ -794,7 +858,7 @@ enum ChromeQuotaReadService {
 enum ChromeCardBuilder {
     static let kinds: [ChromeTargetKind] = [.codex, .claude]
     static let javascriptHint = "Chrome 菜单: 查看 > 开发者 > 允许 Apple 事件中的 JavaScript。"
-    static let permissionHint = "系统设置 > 隐私与安全性 > 自动化: 允许 AIQuotaBar 控制 Google Chrome。"
+    static let permissionHint = "系统设置 > 隐私与安全性 > 自动化: 允许 \(appName) 控制 Google Chrome。"
     static let continuityNote = "本次未读到已确认的新鲜页面，状态栏沿用上次成功值。"
 
     static func cards(from outcome: ChromeQuotaReadOutcome) -> [QuotaCard] {
@@ -857,7 +921,7 @@ enum ChromeCardBuilder {
             provider: kind.providerName,
             headline: "Chrome 未运行",
             details: [
-                "AIQuotaBar 不会为了读取额度而启动 Chrome。",
+                "\(appName) 不会为了读取额度而启动 Chrome。",
                 "打开 Chrome 并保留以下页面即可恢复自动读取:",
                 kind.usageURL,
                 "状态栏会继续沿用上一次成功读取的百分比。"
@@ -890,7 +954,7 @@ enum ChromeCardBuilder {
         } else if error.stage == .identity || error.isProcessGone {
             headline = "Chrome 进程已退出或身份变化"
             status = .unavailable
-            details.append("身份失效后本轮已终止，不再向该 PID 发送事件；AIQuotaBar 不会启动 Chrome，下次刷新会重新发现实例。")
+            details.append("身份失效后本轮已终止，不再向该 PID 发送事件；\(appName) 不会启动 Chrome，下次刷新会重新发现实例。")
         } else if error.isTimeout {
             headline = "读取超时（\(error.stage.rawValue)）"
         } else if error.stage == .watchdog {
@@ -1157,7 +1221,7 @@ enum BrowserDiagnosticsCommand {
                     let probe = try transport.executeJavaScript(
                         windowID: target.tab.windowID,
                         tabID: target.tab.tabID,
-                        script: target.kind.probeScript,
+                        script: ChromePageScripts.readinessProbe(for: target.kind, verifiedURL: url),
                         purpose: .probe
                     )
                     guard probe == "1" else {
@@ -1168,10 +1232,15 @@ enum BrowserDiagnosticsCommand {
                     let text = try transport.executeJavaScript(
                         windowID: target.tab.windowID,
                         tabID: target.tab.tabID,
-                        script: ChromePageScripts.readScript,
+                        script: ChromePageScripts.readScript(for: target.kind, verifiedURL: url),
                         purpose: .read
                     )
                     let lines = LineTools.normalize([text], deduplicate: false)
+                    guard !lines.isEmpty else {
+                        failures += 1
+                        out.append("读取: \(target.kind.rawValue) tab \(target.tab.tabID) → 未返回匹配的额度字段，不确认")
+                        continue
+                    }
                     let descriptions: [String]
                     switch target.kind {
                     case .codex: descriptions = BrowserUsageParser.parseCodex(lines: lines).map(\.description)

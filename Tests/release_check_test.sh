@@ -115,26 +115,61 @@ assert_eq "脚本只针对 arm64" "arm64" "$SCRIPT_ARCH"
 assert_eq "固定资产名" "AIQuotaBar-macOS-arm64.dmg" "$SCRIPT_DMG"
 
 CHANGELOG_TOP=$(sed -n 's/^## \[\{0,1\}\([0-9][0-9.]*\)\]\{0,1\}.*$/\1/p' CHANGELOG.md | head -1)
-assert_eq "CHANGELOG 最新条目等于当前版本" "$PLIST_VERSION" "$CHANGELOG_TOP"
+if [[ $PLIST_VERSION == 1.0.0 ]]; then
+  assert_eq "CHANGELOG 最新条目等于公开目标版本" "$PLIST_VERSION" "$CHANGELOG_TOP"
+  assert_contains "README 写了公开目标版本" README.md "$PLIST_VERSION"
+else
+  (( skip += 1 ))
+  print -r -- "  SKIP  README/CHANGELOG 现版本检查等到 1.0.0；当前版本禁止实际打包"
+fi
 
 assert_contains "README 有 latest 直链" README.md \
   "https://github.com/jixuan-skylake/AIQuotaBar/releases/latest/download/$SCRIPT_DMG"
-assert_contains "README 写了当前版本" README.md "$PLIST_VERSION"
 assert_contains "README 指向更新记录" README.md "CHANGELOG.md"
 assert_contains "RELEASING 使用同一资产名" RELEASING.md "$SCRIPT_DMG"
 assert_contains "README 声明未公证" README.md "未经 Apple 公证"
-assert_contains "README 声明没有自动更新" README.md "没有自动更新"
 assert_contains "README 声明只支持 Apple Silicon" README.md "Apple Silicon"
 
 # ── 首次打开文案不得做保证（P4）────────────────────────────────────────────────
-# README 与 DMG 内 INSTALL.txt 的生成文案都必须写成「可能阻止」，并指向系统设置与
-# Apple 官方说明；不得承诺只拦一次、也不得承诺某个具体操作一定有效。
-assert_contains "README 用「可能会阻止」而非保证" README.md "可能会阻止"
-assert_contains "README 指向系统设置 → 隐私与安全性" README.md "系统设置 → 隐私与安全性"
-assert_contains "README 引用 Apple 官方说明" README.md "https://support.apple.com/en-us/102445"
-assert_contains "README 明确不保证只拦一次" README.md "不保证"
-assert_absent "README 不再把被拦写成确定的「预期行为」" README.md "这是预期行为"
-assert_contains "README 明说不建议关 Gatekeeper" README.md "不需要、也不建议"
+# Limit the README checks to the user-facing release sections. Later build
+# prerequisites (like Node) neither satisfy nor invalidate these promises.
+readme_section() {
+  awk -v heading="$1" '$0 == heading { found=1; next } found && /^#+ / { exit } found' README.md
+}
+assert_topic() {
+  if grep -Eq -- "$3" <<< "$2"; then ok "$1"; else bad "$1：缺少对应声明"; fi
+}
+readme_update=$(readme_section '### 更新与历史')
+readme_install=$(readme_section '## 下载与安装')
+assert_topic "README 仅描述用户触发的更新检查" "$readme_update" \
+  '(手动|主动|用户触发).{0,16}(检查更新|更新检查)|(检查更新|更新检查).{0,16}(手动|主动|用户触发)'
+assert_topic "README 不允许更新检查自动轮询" "$readme_update" \
+  '(不会|不)自动轮询|不(在后台|会在后台)(轮询|检查)'
+assert_topic "README 不允许自动下载或安装更新" "$readme_update" \
+  '(不会|不)自动(轮询[、，,] *)?下载([、，, ]|或|和|及)+(不(会)?自动)?安装'
+assert_topic "README 说明首次打开可能被拦截" "$readme_install" \
+  '可能.{0,36}(拦截|拦阻|阻止|无法打开)'
+assert_topic "README 只允许系统提供的单应用处理流程" "$readme_install" \
+  '(仅|只).{0,20}(系统|macOS).{0,12}(针对|为)(该|此)应用.{0,12}(选项|流程)'
+assert_topic "README 要求系统不允许时停止" "$readme_install" \
+  '(系统不允许|系统未提供|无法打开).{0,18}(停止|不要继续)'
+assert_topic "README 在安装段链接 Apple 官方说明" "$readme_install" \
+  'https://support\.apple\.com/en-us/102445([)[:space:]]|$)'
+# Inspect each sentence, allowing an explicit disclaimer but not a promise
+# that macOS will block only once, or that a specific bypass always works.
+promises=$(print -r -- "$readme_install" | awk '{
+  gsub(/。|！|？|[!?]/, "\n"); print
+}' | grep -E '(只|仅)(会|能)?(在)?首次.{0,12}(拦截|阻止)|((只|仅)(会)?(拦|阻止|弹窗).{0,12}(一次|1次))|(一定|肯定|保证|必然)(可以|能|可|会).{0,8}打开|这是预期行为' \
+  | grep -Ev '不(能)?(保证|承诺)|并非|并不意味着' || true)
+if [[ -n $promises ]]; then
+  bad "README 不得承诺拦截次数或保证打开：$promises"
+else
+  ok "README 未承诺拦截次数或保证打开"
+fi
+assert_topic "README 禁止关闭 Gatekeeper 和系统完整性保护" "$readme_install" \
+  '(请勿|不要|不应|禁止)关闭.{0,12}Gatekeeper.{0,20}(系统完整性保护|SIP)'
+assert_topic "README 禁止移除隔离属性" "$readme_install" \
+  '(请勿|不要|不应|禁止)(移除|清除|删除)(隔离属性|quarantine)'
 assert_absent "README 不给 Gatekeeper 绕过命令" README.md "spctl --master-disable"
 assert_absent "README 不给删 quarantine 的命令" README.md "xattr -d com.apple.quarantine"
 assert_absent_code "脚本不教删 quarantine" "$SCRIPT" "com.apple.quarantine"
@@ -152,39 +187,14 @@ assert_contains "RELEASING 说明落地是原子独占创建" RELEASING.md "O_CR
 assert_contains "RELEASING 点明 mv -n 也挡不住目录链接" RELEASING.md "mv -n"
 assert_contains "RELEASING 明确跨卷输出是支持的" RELEASING.md "跨卷输出是支持的"
 assert_contains "RELEASING 如实说明三个文件不是整体事务" RELEASING.md "不是一个整体事务"
-assert_contains "README 说明落地是原子独占创建" README.md "O_CREAT|O_EXCL"
 
 # ── bundle / DMG 白名单声明 ────────────────────────────────────────────────────
-EXPECTED_BUNDLE='Contents/Info.plist
-Contents/MacOS/AIQuotaBar
-Contents/Resources/AIQuotaBar.icns
-Contents/Resources/LICENSE
-Contents/Resources/README.md
-Contents/Resources/Scripts/generate-app-icon.swift
-Contents/Resources/Scripts/install-launch-agent.sh
-Contents/_CodeSignature/CodeResources'
-# locale 会改变下划线与字母的排序；两侧都按字节排序，保留所有条目及重复项。
-# LC_ALL 仅作用于 sort，不改变其余测试或中文输出的 locale。
-EXPECTED_BUNDLE=$(print -r -- "$EXPECTED_BUNDLE" | LC_ALL=C sort)
-ACTUAL_BUNDLE=$(awk "/^readonly -a BUNDLE_WHITELIST=\(/,/^\)/" "$SCRIPT" \
-  | sed -n "s/^  '\(.*\)'$/\1/p" | LC_ALL=C sort)
-if [[ $EXPECTED_BUNDLE == $ACTUAL_BUNDLE ]]; then
-  ok "bundle 白名单声明与期望完全一致（$(print -r -- "$ACTUAL_BUNDLE" | wc -l | tr -d ' ') 条）"
-else
-  bad "bundle 白名单声明与期望不一致"
-  diff <(print -r -- "$EXPECTED_BUNDLE") <(print -r -- "$ACTUAL_BUNDLE") >&2 || true
-fi
-
 ACTUAL_ROOT=$(sed -n "s/^readonly -a DMG_ROOT_WHITELIST=(\(.*\))$/\1/p" "$SCRIPT")
-assert_eq "DMG 根目录白名单" "'AIQuotaBar.app' 'Applications' 'INSTALL.txt'" "$ACTUAL_ROOT"
-
-for forbidden in '.git' '.DS_Store' '.log' '.p12' 'config.json' 'claude-usage-cache' 'OPEN-SOURCE' 'dist/'; do
-  if print -r -- "$ACTUAL_BUNDLE" | grep -qF -- "$forbidden"; then
-    bad "白名单里出现了不该发布的东西：$forbidden"
-  else
-    ok "白名单不含 $forbidden"
-  fi
-done
+assert_eq "DMG 根目录白名单含 Finder 文件" "'TokenViewer.app' 'Applications' 'INSTALL.txt' '.installer-guide.png' '.DS_Store'" "$ACTUAL_ROOT"
+assert_contains "挂载版本使用 TokenViewer" "$SCRIPT" 'TokenViewer $PLIST_VERSION'
+assert_contains "签名身份与内部可执行文件独立于 Finder 名称" "$SCRIPT" "EXECUTABLE_REL='Contents/MacOS/AIQuotaBar'"
+assert_contains "只读挂载逐文件校验包括 Finder 布局" "$SCRIPT" 'diff -u "$STAGE/manifest-layout.txt" "$STAGE/manifest-mount.txt"'
+assert_contains "不依赖网络安装 Finder 布局依赖" "$SCRIPT" '"$layout_python" -IB Scripts/generate-installer-layout.py'
 
 # ── 脚本安全边界（静态）────────────────────────────────────────────────────────
 assert_absent_code "不调用 make clean" "$SCRIPT" "make clean"
@@ -204,15 +214,73 @@ assert_contains "核实 load commands 的 minos" "$SCRIPT" "vtool -show-build"
 assert_contains "核实架构" "$SCRIPT" "lipo -archs"
 assert_contains "核实签名形态是 ad-hoc" "$SCRIPT" "Signature=adhoc"
 
+# Run the real manifest functions over ordinary fixture directories, without
+# adding a production command-line probe or touching a disk image.
+MANIFEST_FUNCS="$TMP/manifest-functions.zsh"
+sed '/^# .*主流程/,$d' "$SCRIPT" > "$MANIFEST_FUNCS"
+fixture_manifest() {
+  /bin/zsh -c '
+    script=$1 fixture=$2
+    shift 2
+    source "$script"
+    tree_manifest "$fixture" 1
+  ' fixture "$MANIFEST_FUNCS" "$1"
+}
+MIRROR="$TMP/layout-fixture"; mkdir -p "$MIRROR/TokenViewer.app/Contents" "$MIRROR/.fseventsd"
+ln -s /Applications "$MIRROR/Applications"
+printf 'synthetic executable contents\n' > "$MIRROR/TokenViewer.app/Contents/payload"
+printf 'not a real layout\n' > "$MIRROR/.DS_Store"
+printf 'not a real PNG\n' > "$MIRROR/.installer-guide.png"
+printf 'disclosure\n' > "$MIRROR/INSTALL.txt"
+printf 'mount-only\n' > "$MIRROR/.fseventsd/log"
+if fixture_manifest "$MIRROR" > "$TMP/manifest-before"; then
+  ok "真实清单函数接受合成布局目录"
+else
+  bad "真实清单函数未能读取合成布局目录"
+fi
+assert_contains "Finder 背景纳入逐文件摘要" "$TMP/manifest-before" 'F|.installer-guide.png|'
+assert_contains ".DS_Store 纳入逐文件摘要" "$TMP/manifest-before" 'F|.DS_Store|'
+assert_absent "仅已知卷元数据目录不计入载荷" "$TMP/manifest-before" '.fseventsd'
+printf 'changed layout bytes\n' > "$MIRROR/.DS_Store"
+if fixture_manifest "$MIRROR" > "$TMP/manifest-after" && ! cmp -s "$TMP/manifest-before" "$TMP/manifest-after"; then
+  ok "布局内容变动能通过摘要差异检出"
+else
+  bad "布局内容变动未检出"
+fi
+ln -s /Applications "$MIRROR/TokenViewer.app/Contents/unexpected"
+if fixture_manifest "$MIRROR" > "$TMP/manifest-link"; then
+  bad "bundle 内额外符号链接未被拒绝"
+else
+  ok "bundle 内额外符号链接被拒绝"
+fi
+
 # ── 参数处理 ──────────────────────────────────────────────────────────────────
 run_check "--help 正常退出" 0 --help
 run_check "未知参数" 64 --bogus
 run_check "--force 已移除，按未知参数拒绝" 64 --check --force
 run_check "--output 缺值" 64 --check --output
+run_check "--layout-python 缺值" 64 --layout-python
 run_check "正常 --check 通过" 0 --check "${DIRTY[@]}" --output "$TMP/fresh"
 
 # --check 不得创建输出目录，也不得写任何产物。
 if [[ -e $TMP/fresh ]]; then bad "--check 创建了输出目录"; else ok "--check 没有创建输出目录"; fi
+
+# A write probe must never override the read-only mode, regardless of order.
+printf 'mode conflict fixture\n' > "$TMP/mode-conflict-source"
+run_check "--check 在探针之前时拒绝互斥模式" 64 \
+  --check --commit-probe "$TMP/mode-conflict-source" "$TMP/check-first"
+if [[ -e $TMP/check-first || -L $TMP/check-first ]]; then
+  bad "--check 在前的冲突组合创建了探针目标"
+else
+  ok "--check 在前的冲突组合未创建探针目标"
+fi
+run_check "--check 在探针之后时拒绝互斥模式" 64 \
+  --commit-probe "$TMP/mode-conflict-source" "$TMP/probe-first" --check
+if [[ -e $TMP/probe-first || -L $TMP/probe-first ]]; then
+  bad "探针在前的冲突组合创建了探针目标"
+else
+  ok "探针在前的冲突组合未创建探针目标"
+fi
 
 # ── 输出路径边界（P1）─────────────────────────────────────────────────────────
 run_check "输出路径为空" 66 --check "${DIRTY[@]}" --output ''
@@ -468,13 +536,47 @@ chmod 000 "$G/clean/.git/index"
 run_check_in "$G/clean" "git status 查询失败被拒绝（不当成 clean）" 66 --check --output "$TMP/g7"
 chmod 644 "$G/clean/.git/index"
 
-# ── 失败路径：输出目录不留半成品，staging 作为证据保留（P4）─────────────────────
+# ── 真实打包前置门槛与合成失败清理 ────────────────────────────────────────────
+FUTURE="$G/future"
+mk_src "$FUTURE"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$FUTURE/Info.plist"
+printf 'let appVersion = "1.0.0"\n' > "$FUTURE/Sources/AIQuotaBar/main.swift"
+mkdir -p "$FUTURE/Scripts" "$FUTURE/Resources"
+# 合成占位符只为到达 make 的故意失败点；不执行 Python、不渲染。
+: > "$FUTURE/Scripts/generate-installer-layout.py"
+: > "$FUTURE/Resources/InstallerGuide.svg"
+commit_fixture() (
+  cd "$FUTURE" && git add -A && git -c user.name=t -c user.email=t@example.invalid commit -qm fixture
+)
+( cd "$FUTURE" && git init -q . )
+commit_fixture
+if [[ $PLIST_VERSION != 1.0.0 ]]; then
+  run_check_in "$G/clean" "非 v1.0.0 不可实际打包" 66 --output "$TMP/not-v1"
+fi
+run_check_in "$FUTURE" "v1.0.0 缺批准清单时拒绝实际打包" 66 --output "$TMP/no-policy"
+run_check_in "$FUTURE" "无清单仍可进行只读 --check" 0 --check --output "$TMP/no-policy-check"
+printf 'F|Contents/../outside\n' > "$FUTURE/Scripts/release-bundle.manifest"
+commit_fixture
+run_check_in "$FUTURE" "拒绝路径逃逸的清单" 66 --output "$TMP/bad-policy"
+printf 'D|Contents\nD|Contents\n' > "$FUTURE/Scripts/release-bundle.manifest"
+commit_fixture
+run_check_in "$FUTURE" "拒绝重复目录条目" 66 --output "$TMP/duplicate-policy"
+printf '%s\n' 'D|Contents' 'F|Contents/Info.plist' > "$FUTURE/Scripts/release-bundle.manifest"
+commit_fixture
+run_check_in "$FUTURE" "拒绝缺必需条目的清单" 66 --output "$TMP/short-policy"
+printf '%s\n' 'D|Contents' 'F|Contents/Info.plist' 'F|Contents/MacOS/AIQuotaBar' \
+  'F|Contents/Resources/LICENSE' 'F|Contents/_CodeSignature/CodeResources' > "$FUTURE/Scripts/release-bundle.manifest"
+commit_fixture
+run_check_in "$FUTURE" "没给离线 Python 时拒绝构建" 66 --output "$TMP/no-python"
+printf 'scratch\n' > "$FUTURE/untracked.txt"
+run_check_in "$FUTURE" "即使显式 allow-dirty 也不得生成公开产物" 66 --allow-dirty --output "$TMP/dirty-release"
+rm "$FUTURE/untracked.txt"
 # 在合成仓库里跑**完整**流程（不是 --check）：前置校验会通过，随后 make 会因为缺少
 # 真实源码与图标而很快失败。这条用例一次验证三件事：失败退出码是 70、输出目录里
 # 什么都没留下、staging 被保留且路径被打印出来（所以错误信息引用的日志路径仍然有效）。
 # 它顺带守住 cleanup 本身能跑完 —— zsh 里 `local status=` 会让 cleanup 中途报错退出。
 FAILOUT="$TMP/failout"
-fail_out=$( cd "$G/clean" && "$SCRIPT_ABS" --output "$FAILOUT" 2>&1 ); fail_rc=$?
+fail_out=$( cd "$FUTURE" && "$SCRIPT_ABS" --layout-python /usr/bin/false --output "$FAILOUT" 2>&1 ); fail_rc=$?
 if (( fail_rc == 70 )); then
   ok "失败路径退出码 70"
 else
@@ -499,7 +601,7 @@ assert_absent_code "cleanup 不使用 zsh 只读特殊变量 status" "$SCRIPT" "
 # 本轮修掉的那个 bug），再证明脚本实际使用的那组参数能把它压成 ad-hoc。
 DRY="$TMP/dry"
 leak=$(env CODESIGN_IDENTITY=REVIEW_SENTINEL make -n test \
-  BUILD_DIR="$DRY" SWIFTFLAGS="-target arm64-apple-macos$PLIST_MIN_OS" 2>&1 \
+  BUILD_DIR="$DRY" MACOS_ARCH=arm64 MACOS_MIN_VERSION="$PLIST_MIN_OS" 2>&1 \
   | grep -F 'codesign --force' || true)
 if print -r -- "$leak" | grep -qF 'REVIEW_SENTINEL'; then
   ok "对照：不显式赋值时环境里的 CODESIGN_IDENTITY 确实会被继承（说明这条断言非空转）"
@@ -508,7 +610,7 @@ else
 fi
 
 pinned=$(env CODESIGN_IDENTITY=REVIEW_SENTINEL make -n test \
-  BUILD_DIR="$DRY" SWIFTFLAGS="-target arm64-apple-macos$PLIST_MIN_OS" CODESIGN_IDENTITY=- 2>&1 \
+  BUILD_DIR="$DRY" MACOS_ARCH=arm64 MACOS_MIN_VERSION="$PLIST_MIN_OS" CODESIGN_IDENTITY=- 2>&1 \
   | grep -F 'codesign --force' || true)
 if print -r -- "$pinned" | grep -qF 'REVIEW_SENTINEL'; then
   bad "命令行显式赋值没能压住环境里的 CODESIGN_IDENTITY"

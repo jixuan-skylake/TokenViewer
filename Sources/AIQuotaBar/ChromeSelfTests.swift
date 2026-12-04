@@ -435,6 +435,41 @@ extension SelfTest {
     100%
     """
 
+    /// 2026-10-27 截图的额度区；U+E027 来自同页有界码位诊断，非按箭头形状猜测。
+    /// 顶部剩余100%、Fable说明50%和子额度0%均不能替代本周自己的数值。
+    static let mockClaudeExpandedWeekText = """
+    暂无用量。您的每周限额还剩 100%。
+    当前会话
+    6:30 重置
+    已使用 4%
+    本周
+    \u{e027}
+    星期一22:00 重置
+    已使用 0%
+    Fable
+    最多可使用您每周限额的 50%
+    星期一22:00 重置
+    已使用 0%
+    """
+
+    /// 2026-12-02 官方页面额度区域的最小复现。周标题按钮内 aria-hidden 图标
+    /// 实测为 U+F003；产品占比不是套餐余量，周数值缺失时不可借用它。
+    static let mockClaudeDecemberWeekText = """
+    新的一周。您的每周限额已使用 9%。
+    当前会话
+    12:40 重置
+    已使用 6%
+    本周
+    \u{f003}
+    星期二21:00 重置
+    已使用 9%
+    本周各产品的用量
+    Claude Code
+    100%
+    对话
+    0%
+    """
+
     static let fixedNow = Date(timeIntervalSince1970: 1_800_000_000)
     static let laterNow = Date(timeIntervalSince1970: 1_800_000_600)
 
@@ -818,11 +853,73 @@ extension SelfTest {
             document["body"] = NSNull()
         }
         context.setObject(document, forKeyedSubscript: "document" as NSString)
+        context.setObject(["href": kind.usageURL], forKeyedSubscript: "location" as NSString)
         return context.evaluateScript(ChromePageScripts.readinessProbe(for: kind))?.toString()
+    }
+
+    /// Execute the production scripts against synthetic DOM getters to detect even attempted access after navigation.
+    static func testGuardedQuotaScripts(_ reporter: TestReporter) {
+        for (kind, text) in [(ChromeTargetKind.codex, mockCodexText), (.claude, mockClaudeText)] {
+            guard let context = JSContext() else {
+                reporter.check("Could not create JavaScriptCore context", false)
+                return
+            }
+            context.setObject("unrelated synthetic body text\n" + text + "\nunrelated footer text",
+                              forKeyedSubscript: "fixture" as NSString)
+            context.evaluateScript("""
+                var location = {href: ''}, touches = [];
+                var document = {
+                    get readyState() { touches.push('readyState'); return 'complete'; },
+                    get body() { touches.push('body'); return {
+                        get innerText() { touches.push('innerText'); return fixture; }
+                    }; }
+                };
+                """)
+            let probe = ChromePageScripts.readinessProbe(for: kind)
+            let read = ChromePageScripts.readScript(for: kind)
+            for href in [kind.usageURL + "/other", kind.usageURL + "&extra=1",
+                         "https://example.test/?next=" + kind.usageURL,
+                         kind == .codex ? ChromeTargetKind.claude.usageURL : ChromeTargetKind.codex.usageURL] {
+                context.objectForKeyedSubscript("location").setObject(href, forKeyedSubscript: "href" as NSString)
+                reporter.equal("\(kind) off-target probe", context.evaluateScript(probe)?.toString(), "0")
+                reporter.equal("\(kind) off-target read", context.evaluateScript(read)?.toString(), "")
+                reporter.equal("\(kind) off-target DOM access", context.evaluateScript("touches.length")?.toInt32(), 0)
+            }
+            let verifiedURL = kind == .codex
+                ? BrowserUsageTargets.codexLegacyUsageURL + "?tab=weekly"
+                : "https://claude.ai/new?redirect=test#settings/usage"
+            context.objectForKeyedSubscript("location").setObject(verifiedURL, forKeyedSubscript: "href" as NSString)
+            let pinnedProbe = ChromePageScripts.readinessProbe(for: kind, verifiedURL: verifiedURL)
+            let pinnedRead = ChromePageScripts.readScript(for: kind, verifiedURL: verifiedURL)
+            reporter.equal("\(kind) exact verified variant is ready", context.evaluateScript(pinnedProbe)?.toString(), "1")
+            let filtered = context.evaluateScript(pinnedRead)?.toString() ?? ""
+            context.evaluateScript("touches = [];")
+            context.objectForKeyedSubscript("location").setObject(kind.usageURL, forKeyedSubscript: "href" as NSString)
+            reporter.equal("\(kind) pinned probe rejects navigation even to another supported URL", context.evaluateScript(pinnedProbe)?.toString(), "0")
+            reporter.equal("\(kind) pinned read rejects navigation even to another supported URL", context.evaluateScript(pinnedRead)?.toString(), "")
+            reporter.equal("\(kind) pinned checks do not touch DOM", context.evaluateScript("touches.length")?.toInt32(), 0)
+            let managed = context.evaluateScript(read)?.toString()
+            reporter.equal("\(kind) managed read returns the same filtered text", managed, filtered)
+            reporter.check("\(kind) unrelated body and footer stay inside page",
+                           !filtered.isEmpty && !filtered.contains("unrelated"))
+            let lines = LineTools.normalize([filtered], deduplicate: false)
+            let original = LineTools.normalize([text], deduplicate: false)
+            switch kind {
+            case .codex:
+                reporter.equal("Codex percentage and reset survive filtering",
+                               BrowserUsageParser.parseCodex(lines: lines).map(\.description),
+                               BrowserUsageParser.parseCodex(lines: original).map(\.description))
+            case .claude:
+                reporter.equal("Claude percentage and reset survive filtering",
+                               BrowserUsageParser.parseClaude(lines: lines).filter { $0.usedPercent != nil }.map(\.description),
+                               BrowserUsageParser.parseClaude(lines: original).filter { $0.usedPercent != nil }.map(\.description))
+            }
+        }
     }
 
     static func testReadinessProbe(_ reporter: TestReporter) {
         reporter.group("就绪探针 · 与已支持额度字段和加载状态一致")
+        testGuardedQuotaScripts(reporter)
         let sessionOnly = mockClaudeSessionOnlyText
         reporter.equal("Claude 只有 Current session 也就绪", evaluateProbe(.claude, readyState: "complete", text: sessionOnly), "1")
         reporter.equal("Claude 全栏目页就绪", evaluateProbe(.claude, readyState: "complete", text: mockClaudeText), "1")
@@ -839,7 +936,7 @@ extension SelfTest {
         // 0.2.16：新中文页。旧条件只认后缀式 `12% 已使用`，读不到「已使用 0%」—— 这正是 Claude 页就绪超时的原因。
         reporter.equal("Claude 新中文页就绪（前缀式 已使用 0%）", evaluateProbe(.claude, readyState: "complete", text: mockClaudeScreenshotText), "1")
         reporter.equal("Claude 新中文页只有本周也就绪", evaluateProbe(.claude, readyState: "complete", text: "本周\n星期一05:00 重置\n已使用 68%"), "1")
-        reporter.equal("Claude 新中文页只有 Fable 不就绪（Fable 不冒充总周额度）", evaluateProbe(.claude, readyState: "complete", text: "本周 Fable\nFable 的单独每周限额\n已使用 3%"), "0")
+        reporter.equal("Claude 新中文页只有 Fable 也就绪", evaluateProbe(.claude, readyState: "complete", text: "本周 Fable\nFable 的单独每周限额\n已使用 3%"), "1")
         reporter.equal("Claude 新中文页加载中不就绪", evaluateProbe(.claude, readyState: "loading", text: mockClaudeScreenshotText), "0")
         reporter.equal("Claude 仅美元额度不就绪", evaluateProbe(.claude, readyState: "complete", text: "云会话额度\n包含的额度\n剩余 US$250（共 US$250）\n用量额度\nUS$0"), "0")
 
@@ -863,7 +960,7 @@ extension SelfTest {
         reporter.equal("新中文页解析出 当前会话 0% / 本周 68%",
                        [screenshotClaude.first { $0.label == "Current session" }?.usedPercent, screenshotClaude.first { $0.label == "All models" }?.usedPercent],
                        [0, 68])
-        reporter.check("新中文页不产出 Fable 指标", !screenshotClaude.contains { $0.label.contains("Fable") })
+        reporter.equal("新中文页独立 Fable = 3% used", screenshotClaude.first { $0.label == "Fable" }?.usedPercent, 3)
         reporter.check("新中文页不产出美元额度指标", !screenshotClaude.contains { ($0.value ?? "").contains("US$") })
     }
 
@@ -1072,7 +1169,7 @@ extension SelfTest {
     // MARK: Claude 用量契约（0.2.16：解析器与就绪探针跑同一份用例矩阵）
 
     /// 一份矩阵同时驱动 Swift 解析器与 JavaScriptCore 上真实执行的就绪探针。
-    /// 每行给出三个栏目各自的期望值（nil = 这一栏必须没有数值，包括「标题在但缺值」与「整栏不存在」）；
+    /// 每行给出四个栏目各自的期望值（nil = 这一栏必须没有数值，包括「标题在但缺值」与「整栏不存在」）；
     /// 探针就绪位 = 「是否至少有一栏读出数值」—— 两端共用 `BrowserUsageParser.claudeUsedPattern`，
     /// 所以这里钉的是同一条契约的两端。
     /// 原文一律先过生产链路 `LineTools.normalize(_:deduplicate:false)` 再交给 parseClaude
@@ -1085,31 +1182,32 @@ extension SelfTest {
         func used(_ metrics: [BrowserUsageParser.ClaudeMetric], _ label: String) -> Double? {
             metrics.first { $0.label == label }?.usedPercent
         }
-        /// 一行用例的四条断言：三个栏目的数值 + 真实探针的就绪位。
-        func compareEnds(_ name: String, _ raw: String, session: Double? = nil, week: Double? = nil, design: Double? = nil) {
+        /// 一行用例的五条断言：四个栏目的数值 + 真实探针的就绪位。
+        func compareEnds(_ name: String, _ raw: String, session: Double? = nil, week: Double? = nil, design: Double? = nil, fable: Double? = nil) {
             let metrics = throughProduction(raw)
             reporter.equal("当前会话 · \(name)", used(metrics, "Current session"), session)
             reporter.equal("本周(All models) · \(name)", used(metrics, "All models"), week)
             reporter.equal("Claude Design · \(name)", used(metrics, "Claude Design"), design)
-            let ready = [session, week, design].contains { $0 != nil } ? "1" : "0"
+            reporter.equal("Fable · \(name)", used(metrics, "Fable"), fable)
+            let ready = [session, week, design, fable].contains { $0 != nil } ? "1" : "0"
             reporter.equal("探针 · \(name)", evaluateProbe(.claude, readyState: "complete", text: raw), ready)
         }
 
         reporter.group("Claude 用量契约 · 新中文页（截图逐字）")
-        compareEnds("新中文页截图全文", mockClaudeScreenshotText, session: 0, week: 68)
+        compareEnds("新中文页截图全文", mockClaudeScreenshotText, session: 0, week: 68, fable: 3)
         compareEnds("只保留三个栏目",
                     "当前会话\n从您的第一条消息开始\n已使用 0%\n本周\n星期一05:00 重置\n已使用 68%\n本周 Fable\nFable 的单独每周限额 · 星期一\n05:00 重置\n已使用 3%",
-                    session: 0, week: 68)
+                    session: 0, week: 68, fable: 3)
         compareEnds("顺序变化 · 本周在当前会话之前",
                     "本周\n星期一05:00 重置\n已使用 68%\n当前会话\n从您的第一条消息开始\n已使用 0%",
                     session: 0, week: 68)
-        compareEnds("Fable 在前", "本周 Fable\nFable 的单独每周限额\n已使用 3%\n本周\n星期一05:00 重置\n已使用 68%", week: 68)
-        compareEnds("Fable 在后", "本周\n星期一05:00 重置\n已使用 68%\n本周 Fable\nFable 的单独每周限额\n已使用 3%", week: 68)
-        compareEnds("只有 Fable", "本周 Fable\nFable 的单独每周限额 · 星期一\n05:00 重置\n已使用 3%")
-        compareEnds("Fable 折叠到同一行", "本周 Fable 已使用 3%")
+        compareEnds("Fable 在前", "本周 Fable\nFable 的单独每周限额\n已使用 3%\n本周\n星期一05:00 重置\n已使用 68%", week: 68, fable: 3)
+        compareEnds("Fable 在后", "本周\n星期一05:00 重置\n已使用 68%\n本周 Fable\nFable 的单独每周限额\n已使用 3%", week: 68, fable: 3)
+        compareEnds("只有 Fable", "本周 Fable\nFable 的单独每周限额 · 星期一\n05:00 重置\n已使用 3%", fable: 3)
+        compareEnds("Fable 折叠到同一行", "本周 Fable 已使用 3%", fable: 3)
         compareEnds("本周缺值 + 下方 Fable 有值 → 总周额度必须缺失",
                     "当前会话\n从您的第一条消息开始\n已使用 0%\n本周\n星期一05:00 重置\n本周 Fable\nFable 的单独每周限额\n已使用 3%",
-                    session: 0)
+                    session: 0, fable: 3)
         compareEnds("当前会话缺值不借本周数值",
                     "当前会话\n从您的第一条消息开始\n本周\n星期一05:00 重置\n已使用 68%",
                     week: 68)
@@ -1141,20 +1239,62 @@ extension SelfTest {
         reporter.group("Claude 用量契约 · 新布局（2026-10-26 折叠 / 展开截图逐字）")
         reporter.check("展开截图就是折叠截图后面紧跟更多栏目", mockClaudeExpandedScreenshotText.hasPrefix(mockClaudeCollapsedScreenshotText))
         compareEnds("折叠截图全文", mockClaudeCollapsedScreenshotText, session: 8, week: 2)
-        compareEnds("展开截图全文", mockClaudeExpandedScreenshotText, session: 8, week: 2)
+        compareEnds("展开截图全文", mockClaudeExpandedScreenshotText, session: 8, week: 2, fable: 0)
         compareEnds("只有新布局总周额度（可单独就绪）", "每周限额 · 所有模型\n周一05:00 重置\n已使用 2%", week: 2)
         compareEnds("只有新布局当前会话", "当前会话\n1小时 37 分钟后重置\n已使用 8%", session: 8)
         compareEnds("两栏顺序颠倒", "每周限额 · 所有模型\n周一05:00 重置\n已使用 2%\n当前会话\n1小时 37 分钟后重置\n已使用 8%", session: 8, week: 2)
-        reporter.equal("展开截图只产出两个栏目", throughProduction(mockClaudeExpandedScreenshotText).map { $0.label }, ["Current session", "All models"])
-        reporter.check("展开截图不产出 Fable 指标", !throughProduction(mockClaudeExpandedScreenshotText).contains { $0.label.contains("Fable") })
-        reporter.check("展开截图里没有任何指标等于 0（Fable 的 0% 不冒充任何栏目）",
-                       !throughProduction(mockClaudeExpandedScreenshotText).contains { $0.usedPercent == 0 })
+        reporter.equal("展开截图产出三个独立栏目",
+                       Set(throughProduction(mockClaudeExpandedScreenshotText).map(\.label)), ["Current session", "All models", "Fable"])
+        reporter.equal("展开截图只有 Fable 自己是 0% used",
+                       throughProduction(mockClaudeExpandedScreenshotText).filter { $0.usedPercent == 0 }.map(\.label), ["Fable"])
         reporter.check("展开截图里没有任何指标等于 100（按产品占比的 100% 不冒充任何栏目）",
                        !throughProduction(mockClaudeExpandedScreenshotText).contains { $0.usedPercent == 100 })
-        compareEnds("总周额度缺值 + Fable 有值 → 总周额度必须缺失", mockClaudeWeekMissingText, session: 8)
+        compareEnds("总周额度缺值 + Fable 有值 → 总周额度必须缺失", mockClaudeWeekMissingText, session: 8, fable: 0)
         let newWeekMissing = throughProduction(mockClaudeWeekMissingText)
         reporter.check("总周额度缺值时仍产出缺值的 All models", newWeekMissing.contains { $0.label == "All models" && $0.usedPercent == nil })
-        reporter.check("总周额度缺值时没有任何指标等于 0（Fable 不冒充总周额度）", !newWeekMissing.contains { $0.usedPercent == 0 })
+        reporter.equal("总周额度缺值时只有 Fable 为 0%", newWeekMissing.filter { $0.usedPercent == 0 }.map(\.label), ["Fable"])
+
+        reporter.group("Claude Fable · 完整标题、说明字段和独立用量")
+        for title in ["Fable", "本周 Fable", "This week Fable", "Weekly limit · Fable"] {
+            compareEnds("Fable 完整标题 · \(title)", "\(title)\n37% used", fable: 37)
+        }
+        for title in ["Fable overview", "本周Fable", "Weekly limit · Fable notes", "Sonnet Only"] {
+            let raw = "\(title)\n37% used"
+            compareEnds("非 Fable 标题 · \(title)", raw)
+            reporter.check("未支持的标题不生成 Fable 或 Sonnet 指标 · \(title)",
+                           throughProduction(raw).allSatisfy { $0.label != "Fable" && !$0.label.contains("Sonnet") })
+        }
+        for description in ["最多为您每周限额的 50%", "最多可使用您每周限额的 50%"] {
+            let fableExplanation = "Fable\n\(description)"
+            compareEnds("说明后的真实使用值 · \(description)", fableExplanation + "\n已使用 7%", fable: 7)
+            compareEnds("50% 说明本身不是用量 · \(description)", fableExplanation)
+            compareEnds("50% 说明和无 used 标记的百分比都不是用量 · \(description)", fableExplanation + "\n50%")
+            compareEnds("缺值 Fable 不借后面的栏目 · \(description)",
+                        fableExplanation + "\nAll models\n32% used\nClaude Design\n6% used", week: 32, design: 6)
+            compareEnds("缺值 Fable 不借前面的栏目 · \(description)",
+                        "Current session\n12% used\nAll models\n32% used\n" + fableExplanation, session: 12, week: 32)
+        }
+        // Execute the exact projection shared by Apple Events and managed login in JavaScriptCore.
+        func projected(_ raw: String) -> String? {
+            guard let context = JSContext() else { return nil }
+            context.setObject(["href": ChromeTargetKind.claude.usageURL], forKeyedSubscript: "location" as NSString)
+            context.setObject(["readyState": "complete", "body": ["innerText": raw]], forKeyedSubscript: "document" as NSString)
+            return context.evaluateScript(ChromePageScripts.readScript(for: .claude))?.toString()
+        }
+        for (raw, fable, week, reset) in [(mockClaudeScreenshotText, 3.0, 68.0, "星期一 05:00 重置"),
+                                         (mockClaudeExpandedScreenshotText, 0.0, 2.0, "周一05:00 重置")] {
+            let output = projected(raw) ?? ""
+            let metrics = throughProduction(output)
+            reporter.equal("共用读取脚本保留 Fable 的数值", used(metrics, "Fable"), fable)
+            reporter.equal("共用读取脚本保留独立周数值", used(metrics, "All models"), week)
+            reporter.equal("共用读取脚本保留 Fable 自己的重置", metrics.first { $0.label == "Fable" }?.reset, reset)
+            reporter.check("共用读取脚本不输出无关正文", !output.contains("Claude Code") && !output.contains("US$"))
+        }
+        let fableCapOnly = "Fable\n最多为您每周限额的 50%\n周一05:00 重置"
+        reporter.equal("只有 Fable 说明时读取脚本返回空", projected(fableCapOnly), "")
+        let mixed = projected(fableCapOnly + "\nAll models\n32% used\nSonnet Only\n11% used") ?? ""
+        reporter.equal("Fable 缺值时脚本仅导出匹配的周额度", throughProduction(mixed).map(\.label), ["All models"])
+        reporter.check("读取脚本不会输出不匹配的 Fable 或 Sonnet", !mixed.contains("Fable") && !mixed.contains("Sonnet"))
 
         reporter.group("Claude 用量契约 · 新全称标题「每周限额 · 所有模型」仍是完整字段")
         compareEnds("全称标题 + 数值", "每周限额 · 所有模型\n已使用 2%", week: 2)
@@ -1171,10 +1311,10 @@ extension SelfTest {
         compareEnds("分隔符换成实心点 → 缺值", "每周限额 • 所有模型\n已使用 2%")
         compareEnds("全称标题是更长词的前缀 → 缺值", "每周限额 · 所有模型说明\n已使用 2%")
         compareEnds("全称标题是说明句前缀 → 缺值", "每周限额 · 所有模型的用量会在周一重置，已使用 2%")
-        compareEnds("Fable 说明句里的「每周限额」不是标题", "Fable\n最多为您每周限额的 50%\n周一05:00 重置\n已使用 0%")
+        compareEnds("Fable 说明句里的「每周限额」不是标题", "Fable\n最多为您每周限额的 50%\n周一05:00 重置\n已使用 0%", fable: 0)
         compareEnds("Fable 整栏在前不冒充总周额度",
                     "Fable\n最多为您每周限额的 50%\n周一05:00 重置\n已使用 0%\n每周限额 · 所有模型\n周一05:00 重置\n已使用 2%",
-                    week: 2)
+                    week: 2, fable: 0)
         compareEnds("全称标题 0%", "每周限额 · 所有模型\n已使用 0%", week: 0)
         compareEnds("全称标题 100%", "每周限额 · 所有模型\n已使用 100%", week: 100)
         compareEnds("全称标题 101% 拒绝", "每周限额 · 所有模型\n已使用 101%")
@@ -1214,10 +1354,24 @@ extension SelfTest {
         compareEnds("只有分钟倒计时仍兼容", "本周\n37 分钟后重置\n已使用 68%", week: 68)
         compareEnds("0.2.17 的天+小时写法仍兼容", "本周\n6天15小时 后重置\n已使用 68%", week: 68)
 
+        reporter.group("Claude 用量契约 · 2026-12-02 本周图标 U+F003")
+        compareEnds("新版额度区", mockClaudeDecemberWeekText, session: 6, week: 9)
+        compareEnds("只有新版本周栏也就绪", "本周\n\u{f003}\n星期二21:00 重置\n已使用 9%", week: 9)
+        compareEnds("新版图标已用零不等于缺值", "本周\n\u{f003}\n已使用 0%", week: 0)
+        compareEnds("新版图标已用百分之百", "本周\n\u{f003}\n已使用 100%", week: 100)
+        reporter.equal("新版周重置不借会话时间", resetText(mockClaudeDecemberWeekText, "All models"), "星期二21:00 重置")
+        compareEnds("新版周缺值不借产品占比或顶部摘要",
+                    mockClaudeDecemberWeekText.replacingOccurrences(of: "星期二21:00 重置\n已使用 9%", with: "星期二21:00 重置"), session: 6)
+        for marker in ["\u{f002}", "\u{f004}", "\u{f003}\u{f003}"] {
+            compareEnds("新版相邻或重复图标仍拒绝 \(marker)", "本周\n\(marker)\n已使用 9%")
+        }
+        compareEnds("新版图标不可出现在重置之后", "本周\n星期二21:00 重置\n\u{f003}\n已使用 9%")
+        compareEnds("新版图标不能跨过其他栏目", "本周\n\u{f003}\nFable\n已使用 9%", fable: 9)
+
         reporter.group("Claude 用量契约 · 标题后的图标槽位（有限白名单，未知插入行一律缺值）")
-        // 白名单 = Root 实测的 U+E02A（见下一组）+ 四个明确的展示箭头（有限兼容，未实测）。
-        reporter.equal("白名单 = 实测的 U+E02A 加四个明确的展示箭头",
-                       BrowserUsageParser.claudeDisclosureMarkers, ["\u{e02a}", ">", "›", "⌄", "▾"])
+        // 三个实测图标与四个有限兼容的展示箭头；不扩张到整个私用区。
+        reporter.equal("白名单 = 实测的 U+E02A/U+E027/U+F003 加四个明确的展示箭头",
+                       BrowserUsageParser.claudeDisclosureMarkers, ["\u{e02a}", "\u{e027}", "\u{f003}", ">", "›", "⌄", "▾"])
         // 私用区字符在日志里不可读，所以用例名统一按码位显示（ASCII 字符原样显示）。
         func markerName(_ marker: String) -> String {
             marker.unicodeScalars.map { scalar in
@@ -1264,13 +1418,14 @@ extension SelfTest {
         }
         // 图标槽位只打开「标题之后一个已登记字面量」这一处：后面没有数值时仍然缺值，
         // Fable 的 0% 与按产品占比的 100% 都借不过来。
-        compareEnds("实测图标 + 总周额度无数值 → 仍缺值", mockClaudeIconMarkerWeekMissingText, session: 8)
+        compareEnds("实测图标 + 总周额度无数值 → 仍缺值", mockClaudeIconMarkerWeekMissingText, session: 8, fable: 0)
         let iconWeekMissing = throughProduction(mockClaudeIconMarkerWeekMissingText)
         reporter.check("实测图标 + 无数值时仍产出缺值的 All models",
                        iconWeekMissing.contains { $0.label == "All models" && $0.usedPercent == nil })
-        reporter.check("实测图标 + 无数值时没有任何指标等于 0 或 100",
-                       !iconWeekMissing.contains { $0.usedPercent == 0 || $0.usedPercent == 100 })
-        reporter.check("实测图标 + 无数值时不产出 Fable 指标", !iconWeekMissing.contains { $0.label.contains("Fable") })
+        reporter.equal("实测图标 + 无周数值时 0% 只属于 Fable",
+                       iconWeekMissing.filter { $0.usedPercent == 0 }.map(\.label), ["Fable"])
+        reporter.check("实测图标 + 无周数值时不借用产品请求占比 100%",
+                       !iconWeekMissing.contains { $0.usedPercent == 100 })
         // 「禁止略过任意私用区字符」：只登记实测的 U+E02A，相邻 / 边界码位一律不成立。
         for pua in ["\u{e029}", "\u{e02b}", "\u{e000}", "\u{e0ff}", "\u{f8ff}"] {
             let name = "U+" + String(pua.unicodeScalars.first!.value, radix: 16, uppercase: true)
@@ -1293,6 +1448,26 @@ extension SelfTest {
         reporter.check("探针脚本里也是转义文本",
                        ChromePageScripts.readinessCondition(for: .claude).contains("\\uE02A")
                         && !ChromePageScripts.readinessCondition(for: .claude).contains("\u{e02a}"))
+
+        reporter.group("Claude 用量契约 · 2026-10-27 展开图标 U+E027")
+        compareEnds("展开截图：当前会话4、本周0", mockClaudeExpandedWeekText, session: 4, week: 0, fable: 0)
+        for title in ["本周", "每周限额 · 所有模型", "All models"] {
+            compareEnds("展开图标与标题兼容 · \(title)", "\(title)\n\u{e027}\n星期一22:00 重置\n已使用 0%", week: 0)
+            compareEnds("展开图标独占一栏可就绪 · \(title)", "\(title)\n\u{e027}\n已使用 100%", week: 100)
+            compareEnds("展开图标后缺值不借Fable · \(title)",
+                        "\(title)\n\u{e027}\n星期一22:00 重置\nFable\n最多可使用您每周限额的 50%\n已使用 0%", fable: 0)
+        }
+        let expandedMissing = mockClaudeExpandedWeekText.replacingOccurrences(
+            of: "星期一22:00 重置\n已使用 0%\nFable", with: "星期一22:00 重置\nFable")
+        compareEnds("展开截图缺周数值不借顶部100或Fable0", expandedMissing, session: 4, fable: 0)
+        for marker in ["\u{e026}", "\u{e028}", "\u{e029}", "\u{e02b}", "\u{e027}\u{e027}", "\u{e027}\n\u{e02a}"] {
+            compareEnds("未登记或重复图标拒绝 · \(marker.unicodeScalars.map { String($0.value, radix: 16) })",
+                        "本周\n\(marker)\n星期一22:00 重置\n已使用 0%")
+        }
+        compareEnds("展开图标不允许在重置之后", "本周\n星期一22:00 重置\n\u{e027}\n已使用 0%")
+        compareEnds("展开图标不允许在数值内部", "本周\n已使用 \u{e027}0%")
+        reporter.check("E027按转义文本进口径", BrowserUsageParser.claudeReadyPattern.contains("\\uE027"))
+        reporter.check("E027不以不可见字面字符进入探针", !ChromePageScripts.readinessCondition(for: .claude).contains("\u{e027}"))
 
         reporter.group("Claude 用量契约 · 「您使用 Claude 的地方」按产品占比不可借")
         compareEnds("Claude Code 100% 不是指标", "Claude Code\n100%")
@@ -1363,12 +1538,12 @@ extension SelfTest {
         // 正式整改 1/3：独立审查给出的最小反例，原文一字不改。
         // 这一组是本轮的回归锚点 —— 每条都必须两端一致缺值、探针一致为 0。
         reporter.group("Claude 用量契约 · 整改 1/3 审查最小反例")
-        compareEnds("审查原文 · 缩进的 Fable", "本周\n 本周 Fable\n已使用 3%")
-        compareEnds("审查原文 · 图标占位符缩进的 Fable", "本周\n\u{fffc}本周 Fable\n已使用 3%")
+        compareEnds("审查原文 · 缩进的 Fable", "本周\n 本周 Fable\n已使用 3%", fable: 3)
+        compareEnds("审查原文 · 图标占位符缩进的 Fable", "本周\n\u{fffc}本周 Fable\n已使用 3%", fable: 3)
         compareEnds("审查原文 · 拆行的负号", "本周\n-\n5% used")
         compareEnds("审查原文 · 前缀后拆行的负号", "本周\n已使用 -\n5% used")
         compareEnds("审查原文 · 未知栏目标题", "当前会话\n其他额度\n已使用 3%")
-        compareEnds("审查原文 · Fable 前有空白行", "本周\n \n本周 Fable\n已使用 3%")
+        compareEnds("审查原文 · Fable 前有空白行", "本周\n \n本周 Fable\n已使用 3%", fable: 3)
         // 审查套件里 `reset with description` 这一条期望「未登记说明行 + 已知重置」仍读出 68。
         // 它编码的是初稿那套「最多 3 行任意说明行」的旧契约，与本轮「未知行 fail closed」直接冲突；
         // 按整改要求取消任意说明行后，这条必然反转成缺值。原文一字不改地钉在这里，变化是有意的、可见的。
@@ -1386,7 +1561,7 @@ extension SelfTest {
                                ("零宽空格 U+200B", "\u{200b}"), ("窄 NBSP U+202F", "\u{202f}"),
                                ("U+FEFF", "\u{feff}"), ("图标占位符 U+FFFC", "\u{fffc}"), ("全角空格 U+3000", "\u{3000}")] {
             // 缩进的相邻栏目标题不得被当成说明行跨过去。
-            compareEnds("缩进的 Fable · \(name)", "本周\n\(indent)本周 Fable\n已使用 3%")
+            compareEnds("缩进的 Fable · \(name)", "本周\n\(indent)本周 Fable\n已使用 3%", fable: 3)
             compareEnds("缩进的未知标题 · \(name)", "当前会话\n\(indent)其他额度\n已使用 3%")
             compareEnds("缩进的拆行负号 · \(name)", "本周\n\(indent)-\n5% used")
             // 缩进的**标题**仍然是标题：本周读出 68，当前会话不得借这个 68。
@@ -1421,11 +1596,11 @@ extension SelfTest {
         reporter.check("骨架屏不产出任何数值", skeleton.allSatisfy { $0.usedPercent == nil })
         let fableOnly = throughProduction("本周 Fable\nFable 的单独每周限额 · 星期一\n05:00 重置\n已使用 3%")
         reporter.check("只有 Fable 时不产出 All models（本周标题并不单独成行）", !fableOnly.contains { $0.label == "All models" })
-        reporter.check("只有 Fable 时不产出任何 Fable 指标", !fableOnly.contains { $0.label.contains("Fable") })
-        reporter.equal("只有 Fable 时指标数为 0", fableOnly.count, 0)
+        reporter.equal("只有 Fable 时仅产出一个独立指标", fableOnly.map(\.label), ["Fable"])
+        reporter.equal("只有 Fable 时 3% 是 Fable used", used(fableOnly, "Fable"), 3)
         let weekMissing = throughProduction("当前会话\n从您的第一条消息开始\n已使用 0%\n本周\n星期一05:00 重置\n本周 Fable\nFable 的单独每周限额\n已使用 3%")
         reporter.check("本周缺值时仍产出缺值的 All models", weekMissing.contains { $0.label == "All models" && $0.usedPercent == nil })
-        reporter.check("本周缺值时没有任何指标等于 3（Fable 不冒充总周额度）", !weekMissing.contains { $0.usedPercent == 3 })
+        reporter.equal("本周缺值时 3% 只属于 Fable", weekMissing.filter { $0.usedPercent == 3 }.map(\.label), ["Fable"])
 
         reporter.group("Claude 用量契约 · 重置文本与百分比来自同一次匹配、同一个栏目")
         func reset(_ raw: String, _ label: String) -> String? {
@@ -1461,14 +1636,16 @@ extension SelfTest {
         reporter.check("正则只用 ASCII 数字类，不用 \\d", !BrowserUsageParser.claudeReadyPattern.contains(#"\d"#) && BrowserUsageParser.claudeReadyPattern.contains("[0-9]"))
         reporter.check("正则只用显式空白类，不用 \\s", !BrowserUsageParser.claudeReadyPattern.contains(#"\s"#))
         reporter.check("两端都不靠 i 标志，大小写已展开进正则", !condition.contains("/i.test(") && BrowserUsageParser.claudeReadyPattern.contains("[uU]"))
-        reporter.check("字段结束约束在位，且不用两端语义不同的 $", BrowserUsageParser.claudeReadyPattern.hasSuffix(#"(?![ ]*[^ \n])"#) && !BrowserUsageParser.claudeReadyPattern.contains("$"))
+        let sectionPatterns = BrowserUsageParser.claudeSectionContracts.map(\.usedPattern)
+        reporter.check("每个栏目都有字段结束约束，且不用两端语义不同的 $",
+                       !sectionPatterns.isEmpty && sectionPatterns.allSatisfy { $0.hasSuffix(#"(?![ ]*[^ \n])"#) && !$0.contains("$") })
         // 整改 1/3 的结构保证：口径里不存在任何「任意正文」通配，说明位置只能是白名单字面量。
         // 这三条一起钉住「不靠黑名单、不靠行数、也没有通配」—— 初稿的 `[^\n%]*` 与 `{1,3}?` 都已不在。
         reporter.check("口径里没有任意正文通配（初稿的 [^\\n%]* 已删除）", !BrowserUsageParser.claudeReadyPattern.contains("[^\\n%]"))
         // 初稿的栏目边界是说明行开头那个 `(?!已知标题)` 前瞻，正是它被前导空白回溯绕过。
-        // 现在整条口径只剩一个前瞻 —— 末尾的字段结束约束。
-        reporter.equal("口径里只剩一个前瞻（字段结束约束）",
-                       BrowserUsageParser.claudeReadyPattern.components(separatedBy: "(?!").count - 1, 1)
+        // 每个栏目仍只有一个前瞻；探针将这些独立栏目合并，保留 Fable 专属说明的边界。
+        reporter.check("每个栏目的口径只保留一个前瞻（字段结束约束）",
+                       sectionPatterns.allSatisfy { $0.components(separatedBy: "(?!").count - 1 == 1 })
         // 说明位置是白名单字面量：ASCII 文案在正则里按字符展开成 [sS] 这类字符类，所以逐条用行为断言。
         for field in BrowserUsageParser.claudeDescriptionFields {
             reporter.equal("已登记说明字段可跨过 · \(field)",
@@ -1477,26 +1654,20 @@ extension SelfTest {
         reporter.equal("已知说明字段只有截图那一条与它的旧英文文案",
                        BrowserUsageParser.claudeDescriptionFields,
                        ["从您的第一条消息开始", "Since your first message"])
-        reporter.check("Fable 自己的说明没有登记（Fable 不是指标，不需要跨过它）",
-                       !BrowserUsageParser.claudeDescriptionFields.contains { $0.contains("Fable") })
-        // 探针与每个栏目用的是同一条正则：除了标题位置（探针取全部指标标题的并集），其余部分逐字相同。
-        if let tailRange = BrowserUsageParser.claudeReadyPattern.range(of: ")[ ]*[:：]?") {
-            let tail = String(BrowserUsageParser.claudeReadyPattern[tailRange.lowerBound...])
-            reporter.check("每个栏目的取值口径与探针口径除标题外逐字相同",
-                           BrowserUsageParser.claudeSectionContracts.allSatisfy { $0.usedPattern.hasSuffix(tail) },
-                           "\(BrowserUsageParser.claudeSectionContracts.map { $0.label })")
-        } else {
-            reporter.check("探针口径里能定位到标题之后的部分", false)
-        }
+        reporter.equal("Fable 的独立说明不影响本周解析",
+                       used(throughProduction("本周\nFable 的单独每周限额\n已使用 3%"), "All models"), nil)
+        reporter.equal("探针逐字复用所有栏目的独立取值口径",
+                       BrowserUsageParser.claudeReadyPattern, "(?:" + sectionPatterns.joined(separator: "|") + ")")
         // 大页面不触发病态回溯：截图全文重复 200 次（约 8 万字符），两端都必须很快给出同一结论。
-        compareEnds("截图全文重复 200 次", Array(repeating: mockClaudeScreenshotText, count: 200).joined(separator: "\n"), session: 0, week: 68)
+        compareEnds("截图全文重复 200 次", Array(repeating: mockClaudeScreenshotText, count: 200).joined(separator: "\n"), session: 0, week: 68, fable: 3)
 
         reporter.group("Claude 用量契约 · 栏目标识与用户偏好不受文案变化影响")
         reporter.equal("「本周」精确映射到既有 All models", BrowserUsageParser.claudeSections.first { $0.titles.contains("本周") }?.label, "All models")
         reporter.equal("「当前会话」映射到 Current session", BrowserUsageParser.claudeSections.first { $0.titles.contains("当前会话") }?.label, "Current session")
-        reporter.equal("内部标识仍是 0.2.13 起的三个英文名", BrowserUsageParser.claudeSections.map { $0.label }, ["Current session", "All models", "Claude Design"])
+        reporter.equal("保留三个内部标识并加入 Fable", Set(BrowserUsageParser.claudeSections.map { $0.label }), ["Current session", "All models", "Claude Design", "Fable"])
         reporter.equal("状态栏 allModels 档读的就是 All models", ClaudeStatusMetric.allModels.label, "All models")
-        reporter.check("「本周 Fable」不是任何指标的标题", !BrowserUsageParser.claudeSections.contains { $0.titles.contains("本周 Fable") })
+        reporter.equal("「本周 Fable」只映射到 Fable",
+                       BrowserUsageParser.claudeSections.filter { $0.titles.contains("本周 Fable") }.map { $0.label }, ["Fable"])
         // 整改 1/3 起不再有栏目边界表：任何不是已知说明 / 已知重置 / 百分比的正文都跨不过去，
         // 所以截图里其余标题（限额重置 / 云会话额度 / 包含的额度 / 用量额度 / 您的用量）与任何
         // 未知标题都不需要预先登记 —— 下面逐条用行为断言代替原来的结构断言。
@@ -1506,7 +1677,8 @@ extension SelfTest {
                         // 「您使用 Claude 的地方」下面的按产品 / 按设备分布，以及全称标题的两个半段。
                         "Fable", "您使用 Claude 的地方", "按产品", "按设备", "占您本周请求的比例",
                         "Claude Code", "每周限额", "所有模型"] {
-            compareEnds("未知/相邻标题跨不过去 · \(heading)", "本周\n\(heading)\n已使用 3%")
+            let fable: Double? = ["本周 Fable", "Fable"].contains(heading) ? 3 : nil
+            compareEnds("未知/相邻标题跨不过去 · \(heading)", "本周\n\(heading)\n已使用 3%", fable: fable)
         }
         for section in BrowserUsageParser.claudeSections {
             for title in section.titles {
@@ -1608,6 +1780,12 @@ extension SelfTest {
         let both = Snapshot(updatedAt: fixedNow, cards: [webCard("Claude 网页额度", [("Current session", 92), ("All models", 98)], hint: "92%")])
         reporter.equal("选 allModels = 98%", both.claudeHint(metric: .allModels), "98%")
         reporter.equal("选 currentSession = 92%", both.claudeHint(metric: .currentSession), "92%")
+        reporter.equal("选 fable 时不借当前会话、周额度或通用提示", both.claudeHint(metric: .fable), nil)
+        let fableOnly = Snapshot(updatedAt: fixedNow, cards: [webCard("Claude 网页额度", [("Fable", 71)], hint: "71%")])
+        reporter.equal("Fable 档位使用精确标签", ClaudeStatusMetric.fable.label, "Fable")
+        reporter.equal("Fable 档位选中自身的 71% 剩余", fableOnly.claudeHint(metric: .fable), "71%")
+        reporter.equal("周额度不借 Fable", fableOnly.claudeHint(metric: .allModels), nil)
+        reporter.equal("会话额度不借 Fable", fableOnly.claudeHint(metric: .currentSession), nil)
 
         // 进度条标签与档位不匹配时：Claude 不再回退，Codex 的回退行为本轮不变。
         let claudeMismatch = Snapshot(updatedAt: fixedNow, cards: [webCard("Claude 网页额度", [("别的指标名", 77)], hint: "77%")])
@@ -1846,8 +2024,10 @@ extension SelfTest {
 
         // 4c. 身份核验期间看门狗取消：零发送。
         rawSends = 0
-        let cancelDuringIdentityBudget = ChromeReadBudget(clock: MockChromeReadClock(), seconds: 10)
-        let cancelDuringIdentity = ChromeAppleEventTransport(identity: identity, budget: cancelDuringIdentityBudget, rawSend: { _, _ in rawSends += 1; return reply(ids: []) }, identityCheck: { cancelDuringIdentityBudget.cancel(); return nil })
+        var callerCancelledDuringIdentity = false
+        let cancelDuringIdentityBudget = ChromeReadBudget(clock: MockChromeReadClock(), seconds: 10,
+                                                          isCancelled: { callerCancelledDuringIdentity })
+        let cancelDuringIdentity = ChromeAppleEventTransport(identity: identity, budget: cancelDuringIdentityBudget, rawSend: { _, _ in rawSends += 1; return reply(ids: []) }, identityCheck: { callerCancelledDuringIdentity = true; return nil })
         do {
             _ = try cancelDuringIdentity.windowIDs()
             reporter.check("身份核验期间取消应抛错", false)
@@ -2006,6 +2186,12 @@ extension SelfTest {
         let happyCards = ChromeCardBuilder.cards(from: outcome(happy))
         reporter.check("成功卡片带 confirmedAt 与进度", happyCards.allSatisfy { $0.confirmedAt == fixedNow && !$0.progress.isEmpty })
         reporter.check("成功卡片写明读取确认", happyCards[0].details.contains { $0.hasPrefix("读取确认:") && $0.contains("reload 成功") })
+
+        let fallbackOnly = runReader(options: ChromeReadOptions(reloadBeforeRead: true, reloadWaitSeconds: 0,
+                                                                reloadTimeoutSeconds: 10, targetKinds: [.claude])) { _ in }
+        reporter.equal("网页备用只读取选定的供应商", fallbackOnly.report.targets.map(\.kind), [.claude])
+        reporter.check("不向已从本机取得额度的目标标签发送任何操作",
+                       !fallbackOnly.transport.sentEvents.contains { $0.hasSuffix("/100") })
 
         reporter.group("读取流程 · reload 失败但 DOM 仍有数值 → 不读取、不成功")
         let reloadFailed = runReader { mock in
@@ -2182,21 +2368,22 @@ extension SelfTest {
         reporter.equal("Claude 新页卡片标题", claudeCard.headline, "最高 68% used")
         reporter.equal("Claude 新页卡片 confirmedAt", claudeCard.confirmedAt, fixedNow)
         reporter.check("Claude 新页卡片写明读取确认", claudeCard.details.contains { $0.hasPrefix("读取确认:") && $0.contains("reload 成功") && $0.contains("已解析") })
-        reporter.equal("Claude 新页进度条只有两个已存在的栏目", claudeCard.progress.map(\.label), ["Current session", "All models"])
+        reporter.equal("Claude 新页进度条包含三个独立栏目", claudeCard.progress.map(\.label), ["Current session", "All models", "Fable"])
         reporter.equal("Claude 新页 All models 剩余 = 32", claudeCard.progress.first { $0.label == "All models" }?.percent, 32)
         reporter.equal("Claude 新页 All models 副标题含 used 与重置", claudeCard.progress.first { $0.label == "All models" }?.detail, "68% used · 星期一05:00 重置")
         reporter.equal("Claude 新页状态栏提示 = 最低剩余 32%", claudeCard.statusBarHint, "32%")
         let claudeSnapshot = Snapshot(updatedAt: fixedNow, cards: claudeCards)
         reporter.equal("状态栏选 allModels = 32%", claudeSnapshot.claudeHint(metric: .allModels), "32%")
         reporter.equal("状态栏选 currentSession = 100%", claudeSnapshot.claudeHint(metric: .currentSession), "100%")
+        reporter.equal("状态栏选 Fable = 97%", claudeSnapshot.claudeHint(metric: .fable), "97%")
         reporter.check("状态栏不会出现 97%（Fable 的 3% 没被当成周额度）", claudeSnapshot.claudeHint(metric: .allModels) != "97%")
-        reporter.check("Claude 新页卡片不含 Fable / 美元额度 / 重置历史",
-                       !claudeCard.details.joined().contains("Fable") && !claudeCard.details.joined().contains("US$") && !claudeCard.details.joined().contains("GMT"),
+        reporter.check("Claude 新页卡片不含美元额度或重置历史",
+                       !claudeCard.details.joined().contains("US$") && !claudeCard.details.joined().contains("GMT"),
                        "\(claudeCard.details)")
 
         // 0.2.18：Claude 新布局（2026-10-26 展开截图）的全链路——reload → 就绪 → 读取 → 卡片 → 状态栏。
         // 验收点就是截图样本：当前会话 8% used（剩余 92）、总周额度 2% used（剩余 98）；
-        // 同一页上还有 Fable 的 0% 与按产品占比的 Claude Code 100%，两者都不得出现在任何指标里。
+        // Fable 的 0% 属于独立额度；Claude Code 的 100% 是产品请求占比，不是额度。
         let claudeLayout = runReader { mock in
             mock.pageText["200"] = mockClaudeExpandedScreenshotText
         }
@@ -2205,7 +2392,7 @@ extension SelfTest {
                        evaluateProbe(.claude, readyState: "complete", text: mockClaudeExpandedScreenshotText), "1")
         let layoutCards = ChromeCardBuilder.cards(from: outcome(claudeLayout))
         let layoutCard = layoutCards[1]
-        reporter.equal("新布局进度条只有两个已存在的栏目", layoutCard.progress.map(\.label), ["Current session", "All models"])
+        reporter.equal("新布局进度条包含三个独立栏目", layoutCard.progress.map(\.label), ["Current session", "All models", "Fable"])
         reporter.equal("新布局 Current session 剩余 = 92", layoutCard.progress.first { $0.label == "Current session" }?.percent, 92)
         reporter.equal("新布局 All models 剩余 = 98", layoutCard.progress.first { $0.label == "All models" }?.percent, 98)
         reporter.equal("新布局 Current session 副标题 = used + 复合倒计时",
@@ -2217,10 +2404,10 @@ extension SelfTest {
         let layoutSnapshot = Snapshot(updatedAt: fixedNow, cards: layoutCards)
         reporter.equal("新布局状态栏选 allModels = 98%", layoutSnapshot.claudeHint(metric: .allModels), "98%")
         reporter.equal("新布局状态栏选 currentSession = 92%", layoutSnapshot.claudeHint(metric: .currentSession), "92%")
+        reporter.equal("新布局 Fable 已使用 0%，独立剩余 100%", layoutSnapshot.claudeHint(metric: .fable), "100%")
         reporter.equal("新布局状态栏选 claudeDesign（整栏不存在）= nil", layoutSnapshot.claudeHint(metric: .claudeDesign), nil)
-        reporter.check("新布局卡片不含 Fable / Claude Code / 按产品占比",
-                       !layoutCard.details.joined().contains("Fable")
-                        && !layoutCard.details.joined().contains("Claude Code")
+        reporter.check("新布局卡片不含 Claude Code 或按产品占比",
+                       !layoutCard.details.joined().contains("Claude Code")
                         && !layoutCard.details.joined().contains("按产品"),
                        "\(layoutCard.details)")
 
@@ -2231,7 +2418,7 @@ extension SelfTest {
         }
         let weekMissingCards = ChromeCardBuilder.cards(from: outcome(weekMissingRun))
         let weekMissingCard = weekMissingCards[1]
-        reporter.equal("总周额度缺值时进度条只有当前会话", weekMissingCard.progress.map(\.label), ["Current session"])
+        reporter.equal("总周额度缺值时保留当前会话和 Fable", weekMissingCard.progress.map(\.label), ["Current session", "Fable"])
         reporter.equal("总周额度缺值时卡片 statusBarHint 仍是最低剩余 92%", weekMissingCard.statusBarHint, "92%")
         let weekMissingSnapshot = Snapshot(updatedAt: fixedNow, cards: weekMissingCards)
         reporter.equal("选 allModels 且该指标无值 → nil（UI 显示 --）", weekMissingSnapshot.claudeHint(metric: .allModels), nil)
@@ -2266,17 +2453,53 @@ extension SelfTest {
         reporter.equal("实测图标结构双行标题两侧都有数",
                        iconSnapshot.statusTitle(mode: .split, codexMetric: .weekly, claudeMetric: .allModels), "A 98% · C 68%")
 
-        // 同一个实测图标、但总周额度没有数值：仍然只有当前会话有值，选 allModels 仍是 --（不借 92%）。
+        // 总周额度没有数值：当前会话和 Fable 都不能替代 All models。
         let iconWeekMissingRun = runReader { mock in
             mock.pageText["200"] = mockClaudeIconMarkerWeekMissingText
         }
         let iconWeekMissingCards = ChromeCardBuilder.cards(from: outcome(iconWeekMissingRun))
-        reporter.equal("实测图标 + 无数值时进度条只有当前会话", iconWeekMissingCards[1].progress.map(\.label), ["Current session"])
+        reporter.equal("实测图标 + 无周数值时保留当前会话和 Fable", iconWeekMissingCards[1].progress.map(\.label), ["Current session", "Fable"])
         reporter.equal("实测图标 + 无数值时选 allModels → nil",
                        Snapshot(updatedAt: fixedNow, cards: iconWeekMissingCards).claudeHint(metric: .allModels), nil)
         reporter.equal("实测图标 + 无数值时双行标题 Claude 侧 --",
                        Snapshot(updatedAt: fixedNow, cards: iconWeekMissingCards)
                         .statusTitle(mode: .split, codexMetric: .weekly, claudeMetric: .allModels), "A -- · C 68%")
+
+        // 从读取编排到卡片再到状态栏，0%已用必须是100%剩余，不能当缺值或回退到会话96%。
+        let expandedRun = runReader { $0.pageText["200"] = mockClaudeExpandedWeekText }
+        let expandedCards = ChromeCardBuilder.cards(from: outcome(expandedRun))
+        let expandedCard = expandedCards[1]
+        reporter.equal("展开本周读取已确认", expandedRun.report.targets(of: .claude).first?.isConfirmed, true)
+        reporter.equal("展开本周卡片进度条三栏", expandedCard.progress.map(\.label), ["Current session", "All models", "Fable"])
+        reporter.equal("展开本周剩余100", expandedCard.progress.first { $0.label == "All models" }?.percent, 100)
+        reporter.equal("展开本周重置时间独立", expandedCard.progress.first { $0.label == "All models" }?.detail, "0% used · 星期一22:00 重置")
+        let expandedSnapshot = Snapshot(updatedAt: fixedNow, cards: expandedCards)
+        reporter.equal("展开本周状态栏allModels=100%", expandedSnapshot.claudeHint(metric: .allModels), "100%")
+        reporter.equal("展开本周状态栏session=96%", expandedSnapshot.claudeHint(metric: .currentSession), "96%")
+        reporter.equal("展开本周双行标题", expandedSnapshot.statusTitle(mode: .split, codexMetric: .weekly, claudeMetric: .allModels), "A 100% · C 68%")
+        let expandedMissingRun = runReader {
+            $0.pageText["200"] = mockClaudeExpandedWeekText.replacingOccurrences(
+                of: "星期一22:00 重置\n已使用 0%\nFable", with: "星期一22:00 重置\nFable")
+        }
+        let expandedMissingCards = ChromeCardBuilder.cards(from: outcome(expandedMissingRun))
+        reporter.equal("展开本周缺值时保留会话和 Fable", expandedMissingCards[1].progress.map(\.label), ["Current session", "Fable"])
+        reporter.equal("展开本周缺值仍显示--", Snapshot(updatedAt: fixedNow, cards: expandedMissingCards)
+            .statusTitle(mode: .split, codexMetric: .weekly, claudeMetric: .allModels), "A -- · C 68%")
+
+        // 新图标必须经过读取编排、解析、卡片和用户选定指标的完整链路，
+        // 不能只用 Current session 的就绪位或 CLI 退出码判定周额度成功。
+        let decemberRun = runReader { $0.pageText["200"] = mockClaudeDecemberWeekText }
+        let decemberCards = ChromeCardBuilder.cards(from: outcome(decemberRun))
+        let decemberSnapshot = Snapshot(updatedAt: fixedNow, cards: decemberCards)
+        reporter.equal("新版本周进度条剩余91", decemberCards[1].progress.first { $0.label == "All models" }?.percent, 91)
+        reporter.equal("新版本周状态栏选周为91%", decemberSnapshot.claudeHint(metric: .allModels), "91%")
+        reporter.equal("新版本周状态栏选会话仍为94%", decemberSnapshot.claudeHint(metric: .currentSession), "94%")
+        let decemberMissingRun = runReader {
+            $0.pageText["200"] = mockClaudeDecemberWeekText.replacingOccurrences(
+                of: "星期二21:00 重置\n已使用 9%", with: "星期二21:00 重置")
+        }
+        reporter.equal("新版本周缺值状态栏不借94%或100%", Snapshot(updatedAt: fixedNow,
+            cards: ChromeCardBuilder.cards(from: outcome(decemberMissingRun))).claudeHint(metric: .allModels), nil)
 
         reporter.group("读取流程 · 枚举失败 / 权限拒绝 / 单窗口失败")
         let denied = runReader { mock in
@@ -2506,6 +2729,24 @@ extension SelfTest {
         reporter.check("诊断输出不含页面正文", !diagnostics.contains("每周使用限额") && !diagnostics.contains("Plan usage limits"))
         reporter.check("诊断输出不含非额度页 URL", !diagnostics.contains("example.com/private-page") && !diagnostics.contains("example.test"))
 
+        reporter.group("Service cancellation · callback passed to shared budget")
+        var cancelled = true
+        let beforeStart = ChromeQuotaReadService.run(options: standardOptions(), dependencies: dependencies,
+                                                   isCancelled: { cancelled })
+        reporter.equal("Already cancelled is fatal", beforeStart.report?.fatalError?.stage, .watchdog)
+        reporter.equal("Already cancelled sends no events", box.transports[92241]?.sentEvents.count, 0)
+        reporter.check("Caller cancellation is not an outer watchdog timeout",
+                       !beforeStart.watchdogTimedOut && beforeStart.report?.fatalError?.isFatal == true)
+        cancelled = false
+        let uncancelled = ChromeQuotaReadService.run(options: standardOptions(), dependencies: dependencies,
+                                                   isCancelled: { cancelled })
+        reporter.equal("A fresh uncancelled run still reads both providers", uncancelled.report?.confirmedTargets.count, 2)
+        let (emptyReadDependencies, _) = mockDependencies(candidates: [candidate(92241, arguments: normalArguments)]) {
+            $0.pageText["100"] = ""
+        }
+        let emptyRead = ChromeQuotaReadService.run(options: standardOptions(), dependencies: emptyReadDependencies)
+        reporter.equal("Empty script result never confirms the target", emptyRead.report?.confirmedTargets.map(\.kind), [.claude])
+
         reporter.group("端到端 · 实例选择失败时不创建传输层、不发事件")
         var factoryCalls = 0
         var (failing, _) = mockDependencies(candidates: [candidate(58926, arguments: automationArguments, launch: nil)])
@@ -2730,8 +2971,8 @@ extension SelfTest {
 
     // MARK: 「本次读取详情」入口
 
-    static func testReadDetailsEntry(_ reporter: TestReporter) {
-        reporter.group("本次读取详情 · 菜单入口与内容（无错误 / 错误 / 连续不同失败 / 长条与圆环）")
+    @MainActor static func testReadDetailsEntry(_ reporter: TestReporter) {
+        reporter.group("读取诊断 · 内容保留且不占日常菜单（无错误 / 错误 / 连续不同失败）")
         let candidates = [candidate(92241, arguments: chromeArguments([]))]
         func run(now: Date, configure: @escaping (MockChromeTransport) -> Void = { _ in }) -> Snapshot {
             let (dependencies, _) = mockDependencies(candidates: candidates, now: now, configure: configure)
@@ -2741,21 +2982,23 @@ extension SelfTest {
         let delegate = AppDelegate()
         reporter.check("尚未读取时说明无数据", delegate.readDetailsText().contains("尚未读取过数据"))
         let menuBefore = delegate.makeMenu()
-        let entryBefore = menuBefore.items.first { $0.title == "本次读取详情…" }
-        reporter.check("菜单有「本次读取详情…」入口", entryBefore != nil)
-        reporter.equal("没有 snapshot 时入口禁用", entryBefore.map { delegate.validateMenuItem($0) }, false)
-        reporter.check("其它菜单项不受影响（立即刷新仍启用）", menuBefore.items.first { $0.title == "立即刷新" }.map { delegate.validateMenuItem($0) } == true)
+        reporter.check("诊断不占日常菜单", menuBefore.item(withTitle: "本次读取详情…") == nil)
+        reporter.check("立即刷新仍有动作", menuBefore.item(withTitle: "立即刷新")?.action != nil)
 
-        delegate.store(latest: run(now: fixedNow))
+        func storeSyntheticLegacySnapshot(_ snapshot: Snapshot) {
+            // Browser continuity is a historical fixture, no longer part of live refresh.
+            delegate.store(latest: delegate.applyWebCardContinuity(to: snapshot))
+        }
+        storeSyntheticLegacySnapshot(run(now: fixedNow))
         let ok = delegate.readDetailsText()
         reporter.check("无错误：两项已确认并显示读取确认时间", ok.contains("Codex 网页额度") && ok.contains("Claude 网页额度") && ok.components(separatedBy: "本轮已确认新鲜值").count == 3 && ok.contains("读取确认:"))
         reporter.check("无错误：没有失败提示", !ok.contains("本次读取未成功") && !ok.contains("⚠"))
         reporter.check("含实例诊断（候选 PID、选中 PID）", ok.contains("浏览器实例诊断") && ok.contains("PID 92241"))
         reporter.check("说明不会重新抓网页", ok.contains("不会重新抓取网页"))
         reporter.check("不含页面正文", !ok.contains("Plan usage limits") && !ok.contains("Codex 分析"))
-        reporter.equal("有 snapshot 时入口启用", delegate.makeMenu().items.first { $0.title == "本次读取详情…" }.map { delegate.validateMenuItem($0) }, true)
+        reporter.check("取得数据后仍不向菜单插入诊断入口", delegate.makeMenu().item(withTitle: "本次读取详情…") == nil)
 
-        delegate.store(latest: run(now: laterNow) { $0.windowsError = ChromeEventError.fromOSStatus(-1743, stage: .enumerateWindows, chromeMessage: nil) })
+        storeSyntheticLegacySnapshot(run(now: laterNow) { $0.windowsError = ChromeEventError.fromOSStatus(-1743, stage: .enumerateWindows, chromeMessage: nil) })
         let denied = delegate.readDetailsText()
         reporter.check("错误：显示本次失败标题与阶段/错误码", denied.contains("本次读取未成功: 自动化权限被拒绝") && denied.contains("枚举窗口失败") && denied.contains("-1743"))
         reporter.check("错误：显示可操作建议", denied.contains(ChromeCardBuilder.permissionHint))
@@ -2764,7 +3007,7 @@ extension SelfTest {
         reporter.check("错误：面板备注同样出现在详情", denied.contains("⚠ 本次未成功: 自动化权限被拒绝"))
         reporter.check("错误：诊断行含本轮阶段错误", denied.contains("阶段错误"))
 
-        delegate.store(latest: run(now: laterNow) { $0.reloadErrors = ["100": ChromeEventError.fromOSStatus(-1708, stage: .reload, chromeMessage: nil), "200": ChromeEventError.fromOSStatus(-1708, stage: .reload, chromeMessage: nil)] })
+        storeSyntheticLegacySnapshot(run(now: laterNow) { $0.reloadErrors = ["100": ChromeEventError.fromOSStatus(-1708, stage: .reload, chromeMessage: nil), "200": ChromeEventError.fromOSStatus(-1708, stage: .reload, chromeMessage: nil)] })
         let reloadFailed = delegate.readDetailsText()
         reporter.check("连续不同失败：只显示最新失败", reloadFailed.contains("reload 失败，本次不采用") && reloadFailed.contains("-1708") && !reloadFailed.contains("自动化权限被拒绝") && !reloadFailed.contains("-1743"))
         reporter.check("连续不同失败：仍显示旧成功时间与旧值", reloadFailed.contains(Formatters.date(fixedNow)) && reloadFailed.contains("68% 剩余"))
@@ -2780,7 +3023,7 @@ extension SelfTest {
 
     // MARK: 最终展示层：沿用逻辑端到端（T0 成功 → T1 各类失败 → T2 真成功）
 
-    static func testWebCardContinuityEndToEnd(_ reporter: TestReporter) {
+    @MainActor static func testWebCardContinuityEndToEnd(_ reporter: TestReporter) {
         reporter.group("最终展示层 · T0 成功 → T1 失败不覆盖 → T2 真成功才更新")
         let normalArguments = chromeArguments([])
         let candidates = [candidate(92241, arguments: normalArguments)]
