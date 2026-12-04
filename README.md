@@ -24,6 +24,8 @@ TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的
 
 **1.0.0（build 50）** 是 TokenViewer 的首个正式版，通过 [GitHub Release v1.0.0](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.0.0) 分发，不经 Mac App Store。
 
+上面的 v1.0.0 安装包界面为简体中文。1.0.1 的中英文界面是源码更新；可下载的安装包及验证信息仍以 GitHub Releases 为准。
+
 - 仅提供 **Apple Silicon（arm64）** 安装包。**macOS 13.0** 是部署目标，不代表在全部支持系统上逐一做过兼容测试。不提供 Intel 或 Universal 安装包。
 - 在同一 Release 下载 DMG 和 `SHA256SUMS`，放到同一目录，打开 DMG 前先校验：
 
