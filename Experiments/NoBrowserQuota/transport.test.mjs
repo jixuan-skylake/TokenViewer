@@ -11,7 +11,15 @@ import {once} from 'node:events';
 import {setTimeout as delay} from 'node:timers/promises';
 import {readCodexQuota} from './quota.mjs';
 const fake = fileURLToPath(new URL('./fake-server.mjs', import.meta.url));
-const run = mode => readCodexQuota(process.execPath,{timeoutMs:500,childArguments:[fake,mode]});
+// The transport deadline includes starting both the Node supervisor and fixture.
+// Allow startup headroom when asserting a fixture outcome, but keep the
+// deliberate hang deadline short and the separate cleanup bound unchanged.
+const fixtureTimeoutMs = 2000;
+const hangTimeoutMs = 500;
+const run = mode => readCodexQuota(process.execPath, {
+  timeoutMs: mode === 'hang' ? hangTimeoutMs : fixtureTimeoutMs,
+  childArguments: [fake, mode],
+});
 test('pre-cancelled transport does not start the supervisor', async () => {
   const cancellation = new AbortController();
   cancellation.abort();
@@ -41,7 +49,7 @@ for(const mode of ['descendant-ok','descendant-exit']) {
     const marker=path.join(dir,'pid');
     let pid;
     try {
-      const query=readCodexQuota(process.execPath,{timeoutMs:2000,childArguments:[fake,mode,marker]});
+      const query=readCodexQuota(process.execPath,{timeoutMs:fixtureTimeoutMs,childArguments:[fake,mode,marker]});
       if(mode==='descendant-exit')await assert.rejects(query,{message:'process-exited-before-result'});
       else await query;
       pid=Number(fs.readFileSync(marker,'utf8'));
