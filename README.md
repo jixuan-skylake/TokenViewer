@@ -1,8 +1,8 @@
 # TokenViewer
 
-TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的订阅额度、本机 Token 用量和钱包余额分开显示。悬浮条可自由摆放，也可吸附到屏幕四边；靠近边缘时预览落点，松手后才吸附。
+**简体中文** | [English](README.en.md)
 
-**English summary.** TokenViewer is an unofficial macOS menu-bar app for local quota readings, daily token history by agent, and separately displayed wallet balances. Local history is opt-in and is not an account-wide usage report. The release is for Apple Silicon, with a macOS 13.0 deployment target. See the GitHub release notes for the signing and notarization status of the download. Local ad-hoc builds are not notarized and may be blocked on first open.
+TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的订阅额度、本机 Token 用量和钱包余额分开显示。悬浮条可自由摆放，也可吸附到屏幕四边；靠近边缘时预览落点，松手后才吸附。
 
 ## 下载与安装
 
