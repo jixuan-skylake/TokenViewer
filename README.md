@@ -4,6 +4,18 @@
 
 TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的订阅额度、本机 Token 用量和钱包余额分开显示。悬浮条可自由摆放，也可吸附到屏幕四边；靠近边缘时预览落点，松手后才吸附。
 
+## 应用截图
+
+<table>
+  <tr><th>每日用量趋势</th><th>侧边浮条</th></tr>
+  <tr>
+    <td><img src="docs/screenshots/usage-trends.png" width="520" alt="7 天本机 Token 趋势及 Codex、Claude Code 的用量明细"></td>
+    <td align="center"><img src="docs/screenshots/floating-bar.png" width="96" alt="竖排侧边额度浮条"></td>
+  </tr>
+</table>
+
+截图使用合成演示数据，不包含真实账户用量。
+
 ## 下载与安装
 
 **1.0.0（build 50）** 是 TokenViewer 的首个正式版，通过 [GitHub Release v1.0.0](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.0.0) 分发，不经 Mac App Store。

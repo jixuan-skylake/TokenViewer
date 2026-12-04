@@ -4,6 +4,18 @@
 
 TokenViewer (formerly AIQuotaBar) is a native macOS menu-bar app that shows subscription quota, local token usage, and wallet balances separately. Leave the floating bar anywhere or dock it to any screen edge. Near an edge, it previews the position and docks only when you release it.
 
+## Screenshots
+
+<table>
+  <tr><th>Daily usage trends</th><th>Floating bar</th></tr>
+  <tr>
+    <td><img src="docs/screenshots/usage-trends.png" width="520" alt="Seven days of local token usage with a daily breakdown for Codex and Claude Code"></td>
+    <td align="center"><img src="docs/screenshots/floating-bar.png" width="96" alt="Vertical quota bar docked to the screen edge"></td>
+  </tr>
+</table>
+
+The screenshots use synthetic demo data, not real account usage.
+
 ## Download and install
 
 **1.0.0 (build 50)** is the first stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.0.0); it is not distributed through the Mac App Store.
