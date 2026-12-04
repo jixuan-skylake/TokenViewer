@@ -6,6 +6,10 @@ TokenViewer (formerly AIQuotaBar) is a native macOS menu-bar app that shows subs
 
 ## Screenshots
 
+**Menu bar quota popover**
+
+<img src="docs/screenshots/quota-popover.png" width="406" alt="The quota popover opens from the menu bar and shows sources including Claude, Codex, and Antigravity">
+
 <table>
   <tr><th>Daily usage trends</th><th>Floating bar</th></tr>
   <tr>
