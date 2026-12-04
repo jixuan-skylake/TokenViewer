@@ -23,10 +23,12 @@ CODEX_RUNTIME_BUNDLE := $(APP)/Contents/Resources/Scripts
 DSH_EXTENSION_FILES := package.json cordis.patch.yml index.js receipt.js README.md
 DSH_EXTENSION_SOURCES := $(addprefix Extensions/DeepSeekHarnessQuota/,$(DSH_EXTENSION_FILES))
 DSH_EXTENSION_BUNDLE := $(APP)/Contents/Resources/Extensions/DeepSeekHarnessQuota
+LOCALE_DIRS := en.lproj zh-Hans.lproj
+LOCALE_FILES := $(addsuffix /Localizable.strings,$(LOCALE_DIRS))
 BUNDLE_RESOURCES := $(DISPLAY_NAME).icns LICENSE README.md \
 	$(addprefix Scripts/,$(notdir $(CODEX_RUNTIME_SOURCES))) \
-	$(addprefix Extensions/DeepSeekHarnessQuota/,$(DSH_EXTENSION_FILES))
-BUNDLE_RESOURCE_DIRS := Extensions Extensions/DeepSeekHarnessQuota Scripts
+	$(addprefix Extensions/DeepSeekHarnessQuota/,$(DSH_EXTENSION_FILES)) $(LOCALE_FILES)
+BUNDLE_RESOURCE_DIRS := Extensions Extensions/DeepSeekHarnessQuota Scripts $(LOCALE_DIRS)
 
 # Check shape as well as names: no symlinks, special files or extra directories.
 # Run against the supplied bundle, including the exact private DMG stage copy.
@@ -54,7 +56,7 @@ endef
 
 all: app
 
-app: $(ICON) Info.plist README.md LICENSE $(CODEX_RUNTIME_SOURCES) $(DSH_EXTENSION_SOURCES)
+app: $(ICON) Info.plist README.md LICENSE $(CODEX_RUNTIME_SOURCES) $(DSH_EXTENSION_SOURCES) $(addprefix Resources/,$(LOCALE_FILES))
 	rm -rf "$(APP)"
 	mkdir -p "$(APP)/Contents/MacOS" "$(CODEX_RUNTIME_BUNDLE)" "$(DSH_EXTENSION_BUNDLE)"
 	swiftc -target "$(MACOS_ARCH)-apple-macos$(MACOS_MIN_VERSION)" -O $(SOURCES) -o "$(EXECUTABLE)" -framework AppKit -framework ApplicationServices -framework Security -framework JavaScriptCore
@@ -63,6 +65,10 @@ app: $(ICON) Info.plist README.md LICENSE $(CODEX_RUNTIME_SOURCES) $(DSH_EXTENSI
 	cp README.md LICENSE "$(APP)/Contents/Resources/"
 	cp $(CODEX_RUNTIME_SOURCES) "$(CODEX_RUNTIME_BUNDLE)/"
 	cp $(DSH_EXTENSION_SOURCES) "$(DSH_EXTENSION_BUNDLE)/"
+	set -e; for locale in $(LOCALE_DIRS); do \
+		mkdir -p "$(APP)/Contents/Resources/$$locale"; \
+		cp "Resources/$$locale/Localizable.strings" "$(APP)/Contents/Resources/$$locale/"; \
+	done
 	$(call verify_bundle_resources,$(APP))
 	xattr -cr "$(APP)"
 	xattr -d com.apple.FinderInfo "$(APP)" 2>/dev/null || true
@@ -74,7 +80,10 @@ test: app
 	plutil -lint "$(APP)/Contents/Info.plist"
 	codesign --verify --deep --strict "$(APP)"
 	"$(EXECUTABLE)" --version
-	"$(EXECUTABLE)" --self-test
+	"$(EXECUTABLE)" --self-test -appDisplayLanguage en
+	"$(EXECUTABLE)" --self-test -appDisplayLanguage zh-Hans
+	swiftc Sources/AIQuotaBar/AppLocalization.swift Tests/LocalizationChecks.swift -o "$(BUILD_DIR)/localization-checks"
+	"$(BUILD_DIR)/localization-checks" "$(APP)"
 	node --test Experiments/NoBrowserQuota/quota.test.mjs Experiments/NoBrowserQuota/transport.test.mjs Extensions/DeepSeekHarnessQuota/test/extension.test.mjs
 
 selftest: app

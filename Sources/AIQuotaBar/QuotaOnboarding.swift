@@ -11,7 +11,7 @@ struct QuotaOnboardingReport: Equatable {
     var failure: AntigravityQuota.Failure?
 
     var count: Int { [codex, claude, antigravity].filter { $0 }.count }
-    var summary: String { count == 0 ? "这次还没读到可用额度" : "已读到 \(count) 个额度来源" }
+    var summary: String { count == 0 ? L("onboarding.none") : L("onboarding.count", String(count)) }
 
     func next(trusted: Bool) -> Next {
         if hasAntigravity && !antigravity {
@@ -24,17 +24,17 @@ struct QuotaOnboardingReport: Equatable {
 
     func detail(trusted: Bool) -> String {
         switch next(trusted: trusted) {
-        case .permission: return "桌面读取尚未获得当前进程的授权。官方 Antigravity CLI 不需要这项权限。"
-        case .openModels: return "打开 Antigravity → 设置 → 驱动模型，保留该页面，再回来重新检测。"
+        case .permission: return L("onboarding.permissionDetail")
+        case .openModels: return L("onboarding.modelsDetail")
         case .checkAgain:
             if let failure, [.cliUnavailable, .cliInvalid, .cliMissing].contains(failure) {
-                return failure.rawValue + "，再点重新检测。"
+                return L("onboarding.retryReason", QuotaDisplay.antigravityError(failure))
             }
-            return "额度格式未能识别，确认驱动模型页显示额度后再试。"
+            return L("onboarding.formatDetail")
         case .localSources:
-            if !codex && !claude { return "先登录 Codex，或在已有本机上报的 Claude Code 会话里查看额度，再重新检测。" }
-            return !codex ? "先在 Codex 客户端登录，然后回这里重新检测。" : "Claude Code 本机上报尚无可用读数。先在已配置上报的 Claude Code 会话里查看额度，再回来检测。"
-        case .finish: return "已就绪。点菜单栏里的 TokenViewer 图标即可查看额度。"
+            if !codex && !claude { return L("onboarding.localBoth") }
+            return !codex ? L("onboarding.localCodex") : L("onboarding.localClaude")
+        case .finish: return L("onboarding.ready")
         }
     }
 }
@@ -47,9 +47,9 @@ final class QuotaOnboarding: NSWindowController, NSWindowDelegate {
         case discover, results, finish
         var title: String {
             switch self {
-            case .discover: return "检测"
-            case .results: return "确认来源"
-            case .finish: return "查看额度"
+            case .discover: return L("onboarding.discover")
+            case .results: return L("onboarding.review")
+            case .finish: return L("onboarding.showQuota")
             }
         }
     }
@@ -70,7 +70,7 @@ final class QuotaOnboarding: NSWindowController, NSWindowDelegate {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 548),
                               styleMask: [.titled, .closable], backing: .buffered, defer: false)
         super.init(window: window)
-        window.title = "TokenViewer 快速设置"
+        window.title = L("onboarding.window")
         window.isReleasedWhenClosed = false
         window.appearance = appearance.override
         window.delegate = self
@@ -136,7 +136,7 @@ final class QuotaOnboarding: NSWindowController, NSWindowDelegate {
                              color: stage == step ? .controlAccentColor : .secondaryLabelColor)
             track.addArrangedSubview(item)
         }
-        track.setAccessibilityLabel("第 \(step.rawValue + 1) 步，共 3 步")
+        track.setAccessibilityLabel(L("onboarding.step", String(step.rawValue + 1)))
         content.addArrangedSubview(track)
         let divider = NSBox()
         divider.boxType = .separator
@@ -145,54 +145,54 @@ final class QuotaOnboarding: NSWindowController, NSWindowDelegate {
 
         switch step {
         case .discover:
-            title("连接你的额度")
-            body("使用客户端已有的登录，TokenViewer 不要求密码。Antigravity 优先走官方 CLI，不需要辅助功能；只有手动读取桌面页面才需要授权。")
-            for (name, hint) in [("Codex", "使用客户端内已有的登录。"),
-                                 ("Claude Code", "使用已有的本机额度上报。"),
-                                 ("Antigravity", "使用官方 CLI 已有的登录。")] {
+            title(L("onboarding.connect"))
+            body(L("onboarding.privacy"))
+            for (name, hint) in [("Codex", L("onboarding.codexHint")),
+                                 ("Claude Code", L("onboarding.claudeHint")),
+                                 ("Antigravity", L("onboarding.antigravityHint"))] {
                 source(name, state: hint, ready: nil)
             }
-            footer(primary: busy ? "正在检测…" : "检测本机来源", action: #selector(check),
-                   secondary: "暂时跳过", secondaryAction: #selector(advance))
+            footer(primary: busy ? L("common.checking") : L("onboarding.detect"), action: #selector(check),
+                   secondary: L("onboarding.skip"), secondaryAction: #selector(advance))
         case .results:
             guard let report else { return }
             title(report.summary)
-            source("Codex", state: report.codex ? "已读到" : "未读到", ready: report.codex)
-            source("Claude Code", state: report.claude ? "已读到" : "未读到", ready: report.claude)
-            let state = report.antigravity ? "已读到" : (!report.hasAntigravity ? "未检测到" : "未读到")
+            source("Codex", state: report.codex ? L("common.connectedRead") : L("common.notFound"), ready: report.codex)
+            source("Claude Code", state: report.claude ? L("common.connectedRead") : L("common.notFound"), ready: report.claude)
+            let state = report.antigravity ? L("common.connectedRead") : (!report.hasAntigravity ? L("common.notDetected") : L("common.notFound"))
             source("Antigravity", state: state, ready: report.antigravity)
             body(report.detail(trusted: trusted))
             switch report.next(trusted: trusted) {
             case .permission:
-                body("列表没有 TokenViewer？点「＋」，按 ⌘⇧G，粘贴当前 App 路径并选中整个应用。")
-                buttons([("打开系统设置", #selector(openSettings)), ("复制当前 App 路径", #selector(copyPath))])
-                footer(primary: "请求辅助功能授权…", action: #selector(permission),
-                       secondary: "稍后设置", secondaryAction: #selector(advance))
+                body(L("onboarding.missingApp"))
+                buttons([(L("onboarding.openSettings"), #selector(openSettings)), (L("onboarding.copyPath"), #selector(copyPath))])
+                footer(primary: L("onboarding.request"), action: #selector(permission),
+                       secondary: L("onboarding.later"), secondaryAction: #selector(advance))
             case .openModels:
-                buttons([("打开 Antigravity", #selector(openAntigravity))])
-                footer(primary: busy ? "正在检测…" : "重新检测", action: #selector(readDesktop),
-                       secondary: "继续", secondaryAction: #selector(advance))
+                buttons([(L("common.openAntigravity"), #selector(openAntigravity))])
+                footer(primary: busy ? L("common.checking") : L("onboarding.retry"), action: #selector(readDesktop),
+                       secondary: L("common.continue"), secondaryAction: #selector(advance))
             case .checkAgain, .localSources:
                 if report.next(trusted: trusted) == .localSources {
-                    buttons([("打开额度来源设置", #selector(sources))])
+                    buttons([(L("onboarding.openSources"), #selector(sources))])
                 }
                 let retry = report.failure == .ambiguous ? #selector(readDesktop) : #selector(check)
-                footer(primary: busy ? "正在检测…" : "重新检测", action: retry,
-                       secondary: "继续", secondaryAction: #selector(advance))
+                footer(primary: busy ? L("common.checking") : L("onboarding.retry"), action: retry,
+                       secondary: L("common.continue"), secondaryAction: #selector(advance))
             case .finish:
-                footer(primary: "继续", action: #selector(advance))
+                footer(primary: L("common.continue"), action: #selector(advance))
             }
         case .finish:
-            title("从菜单栏查看额度")
+            title(L("onboarding.menuTitle"))
             let mark = NSImageView(image: QuotaMenuGlyph.make())
             mark.widthAnchor.constraint(equalToConstant: 30).isActive = true
             mark.heightAnchor.constraint(equalToConstant: 30).isActive = true
-            let hint = NSStackView(views: [mark, label("→  点击菜单栏里的 TokenViewer 图标", size: 14, weight: .semibold)])
+            let hint = NSStackView(views: [mark, label(L("onboarding.menuHint"), size: 14, weight: .semibold)])
             hint.alignment = .centerY
             content.addArrangedSubview(hint)
-            body((report?.count ?? 0) > 0 ? "已读到的额度会显示在这里。其余来源可随时补接。" : "即使暂时没有额度，也可以先使用。之后在额度来源里重新检测。")
-            footer(primary: "查看额度", action: #selector(done),
-                   secondary: "额度来源设置", secondaryAction: #selector(sources))
+            body((report?.count ?? 0) > 0 ? L("onboarding.successHint") : L("onboarding.emptyHint"))
+            footer(primary: L("onboarding.showQuota"), action: #selector(done),
+                   secondary: L("onboarding.settingsShortcut"), secondaryAction: #selector(sources))
         }
         root.layoutSubtreeIfNeeded()
     }
@@ -260,7 +260,7 @@ final class QuotaOnboarding: NSWindowController, NSWindowDelegate {
     @objc private func copyPath() {
         QuotaSetupWindow.copyAppPath()
         if let button = content.arrangedSubviews.flatMap(\.subviews).compactMap({ $0 as? NSButton })
-            .first(where: { $0.action == #selector(copyPath) }) { button.title = "已复制当前 App 路径" }
+            .first(where: { $0.action == #selector(copyPath) }) { button.title = L("onboarding.copiedPath") }
     }
     @objc private func openAntigravity() { QuotaSetupWindow.openAntigravity() }
     @objc private func sources() { close(); onSources?() }

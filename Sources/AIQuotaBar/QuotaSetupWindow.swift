@@ -4,7 +4,7 @@ import ApplicationServices
 /// The source pane lives inside Settings, including on first launch.
 /// Discovery, permission and successful readings are separate states.
 final class QuotaSetupWindow {
-    static let tabTitle = "额度来源"
+    static let tabTitle = L("setup.sources")
     enum DesktopProvider: String, CaseIterable {
         case antigravity = "Antigravity"
         case deepSeek = "DeepSeek Harness"
@@ -28,17 +28,17 @@ final class QuotaSetupWindow {
         }
 
         func availability(in installed: Set<Self>) -> String {
-            installed.contains(self) ? "已安装 · 未接入" : "未检测到"
+            installed.contains(self) ? L("setup.installed") : L("common.notDetected")
         }
 
         var connectionNote: String {
             switch self {
             case .antigravity:
-                return "已登录的官方 CLI 可后台刷新，无需辅助功能。未安装 CLI 时，可在 Antigravity 打开「设置 → 驱动模型」后手动读取。"
+                return L("setup.antigravityGuide")
             case .deepSeek:
-                return "在 DeepSeek Harness 的「设置 → 账户」查看官方账号钱包；自定义 API 的余额取决于对应供应商。本版不会把 API 钱包冒作 Harness 限额。已登录账号的钱包可通过实验扩展读取，见「Kimi Code / DSH」页。"
+                return L("setup.dshGuide")
             case .kimi:
-                return "Kimi Work 使用共享会员积分池。Kimi Code 的滚动限额不是 Work 的积分余额。本版尚未接入会员积分；Kimi Code 额度可在「Kimi Code / DSH」页单独连接。"
+                return L("setup.kimiGuide")
             }
         }
 
@@ -73,17 +73,17 @@ final class QuotaSetupWindow {
          showGuide: @escaping () -> Void = {}) {
         self.host = host
         host.buildTab(Self.tabTitle) {
-            host.section("本机额度")
-            validate = host.shortcuts([("一键检测并接入", verify), ("新手引导…", showGuide)]).first
-            checkStatus = host.addHint("优先使用本机已有连接，不会自动登录或开启权限。")
+            host.section(L("setup.local"))
+            validate = host.shortcuts([(L("setup.detect"), verify), (L("setup.guide"), showGuide)]).first
+            checkStatus = host.addHint(L("setup.existing"))
             host.addLine(claude)
             host.addLine(codex)
-            host.addHint("Codex 使用官方客户端内的登录；Claude 使用已配置的 Claude Code 本机上报。TokenViewer 不要求你交出密码，也不会读网页。")
-            host.section("其他客户端")
+            host.addHint(L("setup.localHint"))
+            host.section(L("setup.other"))
             for provider in DesktopProvider.allCases {
                 let status = NSTextField(labelWithString: "")
                 let button = host.statusRow(title: provider.rawValue, status: status,
-                                            action: provider == .antigravity ? "读取额度" : "查看说明") { [weak self] in
+                                            action: provider == .antigravity ? L("setup.readQuota") : L("setup.showInfo")) { [weak self] in
                     if provider == .antigravity { readAntigravity() }
                     else { self?.showConnectionNote(for: provider) }
                 }
@@ -91,46 +91,46 @@ final class QuotaSetupWindow {
                 if provider == .antigravity {
                     antigravityRead = button
                     let actions = host.shortcuts([
-                        ("请求授权…", Self.requestAccessibilityPermission),
-                        ("打开辅助功能设置…", openAccessibility),
-                        ("复制 App 路径", Self.copyAppPath)
+                        (L("setup.request"), Self.requestAccessibilityPermission),
+                        (L("setup.accessibility"), openAccessibility),
+                        (L("setup.copyApp"), Self.copyAppPath)
                     ])
                     requestAccess = actions[0]
                     accessibilityOpen = actions[1]
                     copyPath = actions[2]
-                    var desktopActions: [(String, () -> Void)] = [("打开 Antigravity", Self.openAntigravity)]
-                    if let readAntigravityDesktop { desktopActions.append(("手动从桌面读取", readAntigravityDesktop)) }
+                    var desktopActions: [(String, () -> Void)] = [(L("common.openAntigravity"), Self.openAntigravity)]
+                    if let readAntigravityDesktop { desktopActions.append((L("setup.manual"), readAntigravityDesktop)) }
                     let buttons = host.shortcuts(desktopActions)
                     antigravityOpen = buttons.first
                     antigravityDesktop = buttons.dropFirst().first
                     antigravityHint = host.addHint(provider.connectionNote)
                 }
             }
-            host.addHint("Kimi Work 会员积分本版仍未接入。Kimi Code 额度与 DSH 钱包（实验）在「Kimi Code / DSH」页单独开启。")
+            host.addHint(L("setup.otherHint"))
         }
     }
 
     static func shouldShow(configExists: Bool, wasShown: Bool) -> Bool { !configExists && !wasShown }
 
     static func quotaStatus(for provider: String, in snapshot: Snapshot?) -> String {
-        guard let card = snapshot?.cards.first(where: { $0.provider == provider }) else { return "尚未验证" }
+        guard let card = snapshot?.cards.first(where: { $0.provider == provider }) else { return L("setup.unverified") }
         if let local = card.quotaSourceLabel {
-            return card.progress.isEmpty && card.codexCreditsBalance == nil ? "未读到本机额度" : local
+            return card.progress.isEmpty && card.codexCreditsBalance == nil ? L("setup.noLocal") : (QuotaDisplay.source(card) ?? local)
         }
-        if card.confirmedAt != nil, !card.progress.isEmpty { return "已读到额度" }
-        if card.note != nil, !card.progress.isEmpty { return "沿用上次额度" }
-        return "未读到额度"
+        if card.confirmedAt != nil, !card.progress.isEmpty { return L("setup.read") }
+        if card.note != nil, !card.progress.isEmpty { return L("setup.reused") }
+        return L("setup.noQuota")
     }
 
     func update(snapshot: Snapshot?, checking: Bool, installed: Set<DesktopProvider>, trusted: Bool,
                 readingAntigravity: Bool = false, antigravityFailure: AntigravityQuota.Failure? = nil,
                 batchResult: String? = nil, cliAvailable: Bool = false) {
-        claude.stringValue = "Claude：\(Self.quotaStatus(for: QuotaRailProvider.claude.key, in: snapshot))"
-        codex.stringValue = "Codex：\(Self.quotaStatus(for: QuotaRailProvider.codex.key, in: snapshot))"
-        validate?.title = checking ? "正在检测…" : "一键检测并接入"
+        claude.stringValue = L("setup.providerStatus", "Claude", Self.quotaStatus(for: QuotaRailProvider.claude.key, in: snapshot))
+        codex.stringValue = L("setup.providerStatus", "Codex", Self.quotaStatus(for: QuotaRailProvider.codex.key, in: snapshot))
+        validate?.title = checking ? L("common.checking") : L("setup.detect")
         validate?.isEnabled = !checking && !readingAntigravity
-        checkStatus?.stringValue = checking ? "正在读取可用的本机来源…" :
-            (batchResult ?? "优先使用本机已有连接，不会自动登录或开启权限。")
+        checkStatus?.stringValue = checking ? L("setup.reading") :
+            (batchResult ?? L("setup.existing"))
         let hasAntigravity = installed.contains(.antigravity)
         let hasSource = hasAntigravity || cliAvailable
         antigravityOpen?.isEnabled = hasAntigravity
@@ -146,18 +146,18 @@ final class QuotaSetupWindow {
                 status.stringValue = provider.availability(in: installed)
                 continue
             }
-            status.stringValue = readingAntigravity ? "正在读取…" :
-                reading?.headline ?? (antigravityFailure != nil ? "本次未读到" : "等待读取")
+            status.stringValue = readingAntigravity ? L("common.reading") :
+                reading.map(QuotaDisplay.headline) ?? (antigravityFailure != nil ? L("setup.noResult") : L("setup.waiting"))
         }
         let guide = DesktopProvider.antigravity.connectionNote
         if !hasSource {
-            antigravityHint?.stringValue = "安装并登录官方 Antigravity CLI 后，点击「一键检测并接入」。"
+            antigravityHint?.stringValue = L("setup.cliHint")
         } else if !trusted && antigravityFailure == .permission {
-            antigravityHint?.stringValue = "当前进程尚未取得桌面读取权限。系统列表已开启时，可退出并重新打开 TokenViewer 再检测，或使用无需此权限的官方 CLI。"
+            antigravityHint?.stringValue = L("setup.permissionHint")
         } else if let failure = antigravityFailure {
-            antigravityHint?.stringValue = failure.rawValue + "。 " + guide
+            antigravityHint?.stringValue = QuotaDisplay.antigravityError(failure) + " " + guide
         } else if let reading {
-            antigravityHint?.stringValue = reading.progress.map { "\($0.label) \($0.valueText)" }.joined(separator: "　")
+            antigravityHint?.stringValue = reading.progress.map { "\(QuotaDisplay.metric($0.label)) \($0.valueText)" }.joined(separator: "　")
                 + "\n" + guide
         } else {
             antigravityHint?.stringValue = guide
@@ -194,10 +194,10 @@ final class QuotaSetupWindow {
     private func showConnectionNote(for provider: DesktopProvider) {
         guard let window = host?.window else { return }
         let alert = NSAlert()
-        alert.messageText = "\(provider.rawValue) · 尚未接入"
+        alert.messageText = L("setup.notConnected", provider.rawValue)
         alert.informativeText = provider.connectionNote
-        alert.addButton(withTitle: provider == .kimi ? "手动查看会员额度" : "查看官方说明")
-        alert.addButton(withTitle: "关闭")
+        alert.addButton(withTitle: provider == .kimi ? L("setup.kimiManual") : L("setup.officialInfo"))
+        alert.addButton(withTitle: L("common.close"))
         alert.beginSheetModal(for: window) { response in
             if response == .alertFirstButtonReturn { NSWorkspace.shared.open(provider.reference) }
         }
@@ -212,12 +212,12 @@ final class KimiDSHSourcePane {
 
     struct State: Equatable {
         var kimiConnected = false
-        var kimiStatus = "未连接"
+        var kimiStatus = L("common.disconnected")
         var kimiPaths: String?
         var kimiBusy = false
         var dshEnabled = false
         var dshPreviewAvailable = false
-        var dshStatus = "需要受支持的 DeepSeek Harness 桌面版"
+        var dshStatus = L("setup.desktopRequired")
     }
 
     private let kimiStatus = NSTextField(labelWithString: "")
@@ -235,37 +235,37 @@ final class KimiDSHSourcePane {
          disconnectKimi: @escaping () -> Void, setDSH: @escaping (Bool) -> Void, dshEnabled: Bool,
          showDSHGuide: @escaping () -> Void) {
         host.buildTab(Self.tabTitle) {
-            host.section("Kimi Code（官方 CLI）")
+            host.section(L("setup.kimiSection"))
             kimiStatus.lineBreakMode = .byTruncatingTail
             host.addLine(kimiStatus)
             kimiPaths = host.addHint("")
-            let buttons = host.shortcuts([("查找 CLI", connectKimi), ("立即读取", readKimi), ("断开", disconnectKimi)])
+            let buttons = host.shortcuts([(L("setup.findCLI"), connectKimi), (L("setup.readNow"), readKimi), (L("setup.disconnect"), disconnectKimi)])
             connect = buttons[0]
             connect?.bezelColor = .controlAccentColor
             read = buttons[1]
             disconnect = buttons[2]
-            host.shortcuts([("官方安装与登录…", kimiHelp)])
-            host.addHint("查找不会运行 CLI。请只信任自己安装的 npm 版 Kimi Code。")
-            host.section("DeepSeek Harness 钱包（实验）")
+            host.shortcuts([(L("setup.installLogin"), kimiHelp)])
+            host.addHint(L("setup.trustHint"))
+            host.section(L("setup.dshSection"))
             dshStatus.lineBreakMode = .byTruncatingTail
             host.addLine(dshStatus)
-            wallet = host.shortcuts([("连接钱包…", showDSHGuide)])[0]
-            dshToggle = host.toggle("手动读取（预览）", enabled: dshEnabled, onChange: setDSH)
+            wallet = host.shortcuts([(L("setup.connectWallet"), showDSHGuide)])[0]
+            dshToggle = host.toggle(L("setup.preview"), enabled: dshEnabled, onChange: setDSH)
         }
         update(State(dshEnabled: dshEnabled))
     }
 
     func update(_ state: State) {
         self.state = state
-        kimiStatus.stringValue = "状态：\(state.kimiStatus)"
+        kimiStatus.stringValue = L("setup.status", state.kimiStatus)
         kimiPaths?.stringValue = state.kimiPaths ?? ""
         kimiPaths?.isHidden = state.kimiPaths == nil
-        connect?.title = state.kimiConnected ? "重新查找 CLI" : "查找 CLI"
+        connect?.title = state.kimiConnected ? L("setup.findAgain") : L("setup.findCLI")
         connect?.isEnabled = !state.kimiBusy
         read?.isEnabled = state.kimiConnected && !state.kimiBusy
         disconnect?.isEnabled = state.kimiConnected || state.kimiBusy
         dshToggle?.state = state.dshEnabled && state.dshPreviewAvailable ? .on : .off
         dshToggle?.isEnabled = state.dshPreviewAvailable
-        dshStatus.stringValue = "状态：\(state.dshStatus)"
+        dshStatus.stringValue = L("setup.status", state.dshStatus)
     }
 }

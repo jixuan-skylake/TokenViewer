@@ -3,13 +3,13 @@ import AppKit
 /// A static accessory for the manual DSH wallet flow. The drawings are
 /// illustrative, not controls, and do not read or show any wallet values.
 final class DSHWalletGuideView: NSView {
-    private let heading = NSTextField(labelWithString: "手动查看 DSH 钱包")
-    private let expiry = NSTextField(wrappingLabelWithString: "快照仅显示 15 分钟；过期后请在 DSH 手动更新。")
+    private let heading = NSTextField(labelWithString: L("dsh.manualTitle"))
+    private let expiry = NSTextField(wrappingLabelWithString: L("dsh.expiryHint"))
     private let steps: [Step] = [
-        Step(number: 1, title: "添加钱包插件", detail: "在 DSH 侧栏选择「插件 → 添加插件」。\n已安装可跳过。"),
-        Step(number: 2, title: "更新本机快照", detail: "在 DSH 输入框发送\n/tokenviewer-wallet。"),
-        Step(number: 3, title: "在 TokenViewer 查看",
-             detail: "设置 → Kimi Code / DSH → 启用手动读取；\n金额见菜单栏「额度」。")
+        Step(number: 1, title: L("dsh.addPlugin"), detail: L("dsh.addPluginHint")),
+        Step(number: 2, title: L("dsh.snapshot"), detail: L("dsh.snapshotHint")),
+        Step(number: 3, title: L("dsh.view"),
+             detail: L("dsh.viewHint"))
     ]
 
     override var isFlipped: Bool { true }
@@ -64,7 +64,7 @@ final class DSHWalletGuideView: NSView {
             addSubview(self.detail)
             setAccessibilityElement(true)
             setAccessibilityRole(.group)
-            setAccessibilityLabel("第 \(number) 步，\(title)。\(detail.replacingOccurrences(of: "\n", with: " "))")
+            setAccessibilityLabel(L("dsh.step", String(number), title, detail.replacingOccurrences(of: "\n", with: " ")))
             // Expose one spoken step rather than repeating the illustration and labels.
             self.title.setAccessibilityElement(false)
             self.detail.setAccessibilityElement(false)
@@ -110,13 +110,13 @@ final class DSHWalletGuideView: NSView {
             switch kind {
             case 1:
                 symbol("sidebar.left", at: NSRect(x: 8, y: 8, width: 11, height: 11))
-                label("插件", x: 24, y: 7, size: 10)
+                label(L("dsh.plugins"), x: 24, y: 7, size: 10)
                 pill(x: 8, y: 24, width: bounds.width - 16)
                 symbol("plus", at: NSRect(x: 14, y: 28, width: 9, height: 9))
-                label("添加插件", x: 28, y: 25, size: 10)
+                label(L("dsh.add"), x: 28, y: 25, size: 10)
             case 2:
                 symbol("terminal", at: NSRect(x: 8, y: 7, width: 12, height: 12))
-                label("DSH 输入框", x: 25, y: 7, size: 10)
+                label(L("dsh.input"), x: 25, y: 7, size: 10)
                 pill(x: 5, y: 24, width: bounds.width - 10)
                 label("/tokenviewer-wallet", x: 9, y: 26, size: min(8.4, (bounds.width - 16) / 12), mono: true)
             default:
@@ -124,7 +124,7 @@ final class DSHWalletGuideView: NSView {
                 label("TokenViewer", x: 25, y: 7, size: 10)
                 pill(x: 8, y: 24, width: bounds.width - 16)
                 symbol("list.bullet.rectangle", at: NSRect(x: 14, y: 27, width: 12, height: 11))
-                label("额度", x: 31, y: 25, size: 10)
+                label(L("common.quota"), x: 31, y: 25, size: 10)
             }
         }
 

@@ -148,8 +148,8 @@ final class QuotaRailDetail: NSObject, NSPopoverDelegate {
         detail.update(snapshot: snapshot, appearance: .light, selectedMetricLabel: orderedClaude.first)
         let initial = buttons()
         check(initial.count == orderedClaude.count, "Claude rail shows supported present metrics once")
-        check(initial.first?.accessibilityValue() as? String == "已选为浮条指标" &&
-              initial.dropFirst().allSatisfy { $0.accessibilityValue() as? String == "未选为浮条指标" },
+        check(initial.first?.accessibilityValue() as? String == L("rail.selected") &&
+              initial.dropFirst().allSatisfy { $0.accessibilityValue() as? String == L("rail.unselected") },
               "rail marks the exact selected label")
         for button in initial {
             let hit = detail.popover.contentViewController?.view.hitTest(NSPoint(x: button.frame.midX, y: button.frame.midY))
@@ -175,12 +175,12 @@ final class QuotaRailDetail: NSObject, NSPopoverDelegate {
                       "plain percentage for local and reused quota")
                 check(track?.progressColor == track?.accent && track?.fraction == 0.89,
                       "provider accent for valid local and reused quota")
-                check(labels.contains { reused ? $0.hasPrefix("沿用 ") : $0 == LocalQuota.claudeLabel },
+                check(labels.contains { reused ? $0 == L("rail.reused", QuotaDisplay.date(Date(timeIntervalSince1970: 60), timeOnly: true)) : $0 == L("source.claude") },
                       "source remains clear without a percentage prefix")
             }
         }
         detail.update(snapshot: snapshot, appearance: .light, selectedMetricLabel: orderedClaude.last)
-        check(buttons().last?.accessibilityValue() as? String == "已选为浮条指标", "selection-only update refreshes checkmark")
+        check(buttons().last?.accessibilityValue() as? String == L("rail.selected"), "selection-only update refreshes checkmark")
         detail.update(snapshot: nil, appearance: .light, selectedMetricLabel: orderedClaude.last)
         check(buttons().isEmpty, "missing readings have no selectable rows")
         detail.provider = .codex
@@ -188,6 +188,18 @@ final class QuotaRailDetail: NSObject, NSPopoverDelegate {
         check(buttons().count == 1, "Codex rail remains weekly-only")
         buttons().first?.performClick(nil)
         check(clicked.last?.0 == .codex && clicked.last?.1 == codexLabel, "Codex rail dispatches its weekly label")
+        let weekly = "Gemini 4 Argon · 每周"
+        let fiveHour = "Gemini 4 Argon · 五小时"
+        let antigravity = Snapshot(updatedAt: Date(), cards: [card(.antigravity, metrics: [weekly, fiveHour].map(makeMetric))])
+        detail.provider = .antigravity
+        detail.update(snapshot: antigravity, appearance: .light, selectedMetricLabel: weekly)
+        let titleFields = detail.popover.contentViewController?.view.subviews
+            .compactMap { $0 as? NSTextField }.filter { $0.stringValue.hasPrefix("Gemini 4 Argon") } ?? []
+        check(titleFields.count == 2 && titleFields.allSatisfy { $0.intrinsicContentSize.width <= $0.frame.width }
+              && Set(titleFields.map(\.stringValue)).count == 2, "displayed Antigravity windows fit and stay distinct")
+        buttons().last?.performClick(nil)
+        check(clicked.last?.0 == .antigravity && clicked.last?.1 == fiveHour,
+              "localized Antigravity action dispatches the source label")
         return failures
     }
 
@@ -239,8 +251,8 @@ final class QuotaRailDetail: NSObject, NSPopoverDelegate {
         let source = snapshot?.cards.first { $0.provider == provider.key }
         let reusedAt = source?.reusedAt
         let stale = reusedAt != nil
-        let badge = source?.quotaSourceLabel ?? reusedAt.map { "沿用 \(Formatters.clock($0))" }
-            ?? (metrics.isEmpty ? "未读取" : "订阅额度")
+        let badge = source.flatMap(QuotaDisplay.source) ?? reusedAt.map { L("rail.reused", QuotaDisplay.date($0, timeOnly: true)) }
+            ?? (metrics.isEmpty ? L("common.notRead") : L("common.subscription"))
         self.appearance = appearance
         popover.appearance = appearance.override ?? NSApp.effectiveAppearance
         let credits = provider == .codex ? source?.codexCreditsText : nil
@@ -253,76 +265,78 @@ final class QuotaRailDetail: NSObject, NSPopoverDelegate {
         guard rendered != key else { return }
         rendered = key
         let height = CGFloat(65 + max(1, metrics.count) * 58 + (credits == nil || promoted ? 0 : 29))
-        let view = NSView(frame: NSRect(x: 0, y: 0, width: 262, height: height))
+        // Leave room for the translated window suffix beside a long model
+        // name. Selection has its own column and never shrinks the title.
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: 310, height: height))
         let icon = NSImageView()
         provider.configureIcon(icon)
         icon.frame = NSRect(x: 16, y: height - 37, width: 18, height: 18)
         view.addSubview(icon)
-        addText(provider.name, x: 44, y: height - 39, width: 116, size: 16, weight: .semibold, to: view)
-        addText(badge, x: 158, y: height - 38, width: 88, size: 10,
+        addText(provider.name, x: 44, y: height - 39, width: 120, size: 16, weight: .semibold, to: view)
+        addText(badge, x: 170, y: height - 38, width: 124, size: 10,
                 color: .secondaryLabelColor, alignment: .right, to: view)
         if metrics.isEmpty {
-            addText(credits == nil ? "暂无可显示的额度" : "周额度未读到", x: 16, y: height - 81, width: 230, size: 13,
+            addText(credits == nil ? L("rail.empty") : L("rail.weeklyMissing"), x: 16, y: height - 81, width: 278, size: 13,
                     color: .secondaryLabelColor, to: view)
         }
         if let credits, !promoted {
-            addText("额外额度", x: 16, y: 14, width: 66, size: 11, color: .secondaryLabelColor, to: view)
-            addText(credits, x: 82, y: 14, width: 164, size: 12, weight: .semibold, alignment: .right, to: view)
+            addText(L("common.credits"), x: 16, y: 14, width: 90, size: 11, color: .secondaryLabelColor, to: view)
+            addText(credits, x: 106, y: 14, width: 188, size: 12, weight: .semibold, alignment: .right, to: view)
         }
         for (index, metric) in metrics.enumerated() {
             let y = height - 75 - CGFloat(index * 58)
             if promoted, metric.label == CodexStatusMetric.weekly.label, let credits {
                 // A credit balance has no subscription progress track or
                 // selectable period. Preserve reset information separately.
-                addText("额外额度", x: 16, y: y, width: 66, size: 12, weight: .medium, to: view)
-                addText(credits, x: 82, y: y, width: 164, size: 13, weight: .semibold, alignment: .right, to: view)
-                let context = ["周额度已用尽", metric.detail].compactMap { $0 }.filter { !$0.isEmpty }
-                addText(context.joined(separator: " · "), x: 16, y: y - 29, width: 230, size: 10,
+                addText(L("common.credits"), x: 16, y: y, width: 90, size: 12, weight: .medium, to: view)
+                addText(credits, x: 106, y: y, width: 188, size: 13, weight: .semibold, alignment: .right, to: view)
+                let context = [L("common.exhausted"), QuotaDisplay.detail(metric)].compactMap { $0 }.filter { !$0.isEmpty }
+                addText(context.joined(separator: " · "), x: 16, y: y - 29, width: 278, size: 10,
                         color: .secondaryLabelColor, to: view)
                 continue
             }
             let title: String
             switch metric.label {
-            case ClaudeStatusMetric.currentSession.label: title = "当前会话"
-            case ClaudeStatusMetric.allModels.label: title = "本周 · 所有模型"
-            default: title = metric.label
+            case ClaudeStatusMetric.currentSession.label: title = L("common.currentSession")
+            case ClaudeStatusMetric.allModels.label: title = L("rail.allWeekly")
+            default: title = QuotaDisplay.metric(metric.label)
             }
             let selected = metric.label == selectedMetricLabel
             if selected {
-                let mark = NSImageView(frame: NSRect(x: 164, y: y + 4, width: 12, height: 12))
+                let mark = NSImageView(frame: NSRect(x: 219, y: y + 4, width: 12, height: 12))
                 mark.image = NSImage(systemSymbolName: "checkmark", accessibilityDescription: nil)
                 mark.contentTintColor = provider.accent
                 mark.setAccessibilityElement(false)
                 view.addSubview(mark)
             }
             let selectable = selectMetric != nil
-            addText(title, x: 16, y: y, width: selected ? 143 : 157, size: 12, weight: .medium,
+            addText(title, x: 16, y: y, width: 200, size: 12, weight: .medium,
                     accessible: !selectable, to: view)
             let value = "\(Formatters.percentCompact(metric.clampedPercent))%"
-            addText(value, x: 178, y: y, width: 68, size: 13, weight: .semibold,
+            addText(value, x: 235, y: y, width: 59, size: 13, weight: .semibold,
                     alignment: .right, accessible: !selectable, to: view)
-            let track = QuotaRailTrack(frame: NSRect(x: 16, y: y - 9, width: 230, height: 3))
+            let track = QuotaRailTrack(frame: NSRect(x: 16, y: y - 9, width: 278, height: 3))
             track.fraction = metric.clampedPercent / 100
             track.accent = provider.accent
             track.setAccessibilityElement(false)
             view.addSubview(track)
-            if let reset = metric.detail, !reset.isEmpty {
-                addText(reset, x: 16, y: y - 33, width: 230, size: 10, color: .secondaryLabelColor,
+            if let reset = QuotaDisplay.detail(metric), !reset.isEmpty {
+                addText(reset, x: 16, y: y - 33, width: 278, size: 10, color: .secondaryLabelColor,
                         accessible: !selectable, to: view)
             }
             if let selectMetric {
                 // The button sits above all visual elements in the row, so
                 // text, meter and reset all route to the same native action.
                 let button = QuotaSurfaceButton("", icon: "") { selectMetric(provider, metric.label) }
-                button.frame = NSRect(x: 12, y: y - 36, width: 238, height: 56)
+                button.frame = NSRect(x: 12, y: y - 36, width: 286, height: 56)
                 button.isBordered = false
                 button.imagePosition = .noImage
-                let command = "将\(title)设为\(provider.name)浮条指标"
-                var spoken = [command, stale ? "\(badge) 的成功值 \(value)" : value]
-                if let reset = metric.detail, !reset.isEmpty { spoken.append(reset) }
+                let command = L("rail.select", title, provider.name)
+                var spoken = [command, stale ? L("rail.previousNumber", badge, value) : value]
+                if let reset = QuotaDisplay.detail(metric), !reset.isEmpty { spoken.append(reset) }
                 button.toolTip = spoken.joined(separator: "，")
                 button.setAccessibilityLabel(spoken.joined(separator: "，"))
-                button.setAccessibilityValue(selected ? "已选为浮条指标" : "未选为浮条指标")
+                button.setAccessibilityValue(selected ? L("rail.selected") : L("rail.unselected"))
                 view.addSubview(button)
             }
         }

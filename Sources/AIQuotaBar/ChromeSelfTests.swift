@@ -2980,10 +2980,10 @@ extension SelfTest {
             return Snapshot(updatedAt: now, cards: ChromeCardBuilder.cards(from: outcome), diagnosticsLines: outcome.diagnosticLines)
         }
         let delegate = AppDelegate()
-        reporter.check("尚未读取时说明无数据", delegate.readDetailsText().contains("尚未读取过数据"))
+        reporter.check("尚未读取时说明无数据", delegate.readDetailsText().contains(L("diagnostics.empty")))
         let menuBefore = delegate.makeMenu()
         reporter.check("诊断不占日常菜单", menuBefore.item(withTitle: "本次读取详情…") == nil)
-        reporter.check("立即刷新仍有动作", menuBefore.item(withTitle: "立即刷新")?.action != nil)
+        reporter.check("立即刷新仍有动作", menuBefore.item(withTitle: L("common.refresh"))?.action != nil)
 
         func storeSyntheticLegacySnapshot(_ snapshot: Snapshot) {
             // Browser continuity is a historical fixture, no longer part of live refresh.
@@ -2991,10 +2991,10 @@ extension SelfTest {
         }
         storeSyntheticLegacySnapshot(run(now: fixedNow))
         let ok = delegate.readDetailsText()
-        reporter.check("无错误：两项已确认并显示读取确认时间", ok.contains("Codex 网页额度") && ok.contains("Claude 网页额度") && ok.components(separatedBy: "本轮已确认新鲜值").count == 3 && ok.contains("读取确认:"))
+        reporter.check("无错误：两项已确认并显示读取确认时间", ok.contains(L("source.webQuota", "Codex")) && ok.contains(L("source.webQuota", "Claude")) && ok.components(separatedBy: L("diagnostics.confirmed", QuotaDisplay.date(fixedNow))).count == 3 && ok.contains("读取确认:"))
         reporter.check("无错误：没有失败提示", !ok.contains("本次读取未成功") && !ok.contains("⚠"))
-        reporter.check("含实例诊断（候选 PID、选中 PID）", ok.contains("浏览器实例诊断") && ok.contains("PID 92241"))
-        reporter.check("说明不会重新抓网页", ok.contains("不会重新抓取网页"))
+        reporter.check("含实例诊断（候选 PID、选中 PID）", ok.contains(L("diagnostics.browser")) && ok.contains("PID 92241"))
+        reporter.check("说明不会重新抓网页", ok.contains(L("diagnostics.hint")))
         reporter.check("不含页面正文", !ok.contains("Plan usage limits") && !ok.contains("Codex 分析"))
         reporter.check("取得数据后仍不向菜单插入诊断入口", delegate.makeMenu().item(withTitle: "本次读取详情…") == nil)
 
@@ -3003,7 +3003,7 @@ extension SelfTest {
         reporter.check("错误：显示本次失败标题与阶段/错误码", denied.contains("本次读取未成功: 自动化权限被拒绝") && denied.contains("枚举窗口失败") && denied.contains("-1743"))
         reporter.check("错误：显示可操作建议", denied.contains(ChromeCardBuilder.permissionHint))
         reporter.check("错误：显示旧成功时间与旧值", denied.contains("已确认的上次成功值") && denied.contains(Formatters.date(fixedNow)) && denied.contains("68% 剩余"))
-        reporter.check("错误：标注本轮未确认新鲜值", denied.contains("本轮未确认新鲜值"))
+        reporter.check("错误：标注本轮未确认新鲜值", denied.contains(L("diagnostics.notConfirmed")))
         reporter.check("错误：面板备注同样出现在详情", denied.contains("⚠ 本次未成功: 自动化权限被拒绝"))
         reporter.check("错误：诊断行含本轮阶段错误", denied.contains("阶段错误"))
 
@@ -3014,11 +3014,11 @@ extension SelfTest {
 
         let bars = ReadDetailsText.render(snapshot: delegate.currentSnapshot, style: .bars, isRefreshing: false, lastRefreshAt: nil)
         let rings = ReadDetailsText.render(snapshot: delegate.currentSnapshot, style: .rings, isRefreshing: false, lastRefreshAt: nil)
-        reporter.check("长条视图标注", bars.contains("视图: 长条"))
-        reporter.check("圆环视图标注", rings.contains("视图: 圆环"))
-        let strip: (String) -> String = { $0.components(separatedBy: "\n").filter { !$0.hasPrefix("视图:") }.joined(separator: "\n") }
+        reporter.check("长条视图标注", bars.contains(L("diagnostics.view", L("menu.bars"), L("diagnostics.idle"))))
+        reporter.check("圆环视图标注", rings.contains(L("diagnostics.view", L("menu.rings"), L("diagnostics.idle"))))
+        let strip: (String) -> String = { $0.components(separatedBy: "\n").dropFirst(2).joined(separator: "\n") }
         reporter.equal("长条 / 圆环内容一致（视图不影响详情）", strip(bars), strip(rings))
-        reporter.check("刷新中标注仍显示上一轮结果", ReadDetailsText.render(snapshot: delegate.currentSnapshot, style: .bars, isRefreshing: true, lastRefreshAt: nil).contains("正在刷新"))
+        reporter.check("刷新中标注仍显示上一轮结果", ReadDetailsText.render(snapshot: delegate.currentSnapshot, style: .bars, isRefreshing: true, lastRefreshAt: nil).contains(L("diagnostics.refreshing")))
     }
 
     // MARK: 最终展示层：沿用逻辑端到端（T0 成功 → T1 各类失败 → T2 真成功）

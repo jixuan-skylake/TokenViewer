@@ -374,7 +374,8 @@ extension DSHWalletQuota {
         return QuotaCard(provider: cardKey, headline: headline,
                          details: wallets + empty + ["观测于 \(Formatters.date(receipt.observedAt))，由 DSH 中的 /tokenviewer-wallet 手动更新；15 分钟后不再显示。"],
                          status: receipt.status == .ready ? .ok : .warning, remainingUSD: nil, statusBarHint: nil,
-                         progress: [], note: "历史值，非实时", quotaSourceLabel: sourceLabel)
+                         progress: [], note: "历史值，非实时", quotaSourceLabel: sourceLabel,
+                         displayWallet: (receipt, minutes))
     }
 
     /// Wallet lines of a DSH card, in recharge-then-bonus order.

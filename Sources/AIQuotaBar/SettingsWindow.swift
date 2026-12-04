@@ -17,9 +17,9 @@ enum QuotaAppearance: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .system: return "跟随系统"
-        case .light: return "浅色"
-        case .dark: return "深色"
+        case .system: return L("settings.system")
+        case .light: return L("settings.light")
+        case .dark: return L("settings.dark")
         }
     }
 
@@ -68,7 +68,7 @@ class QuotaSettingsWindow: NSWindowController, NSWindowDelegate {
     var onClose: (() -> Void)?
     var onFocus: (() -> Void)?
 
-    init(title: String = "\(appName) 设置", size: NSSize = NSSize(width: 480, height: 474)) {
+    init(title: String = L("settings.window", appName), size: NSSize = NSSize(width: 480, height: 474)) {
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: size),
             styleMask: [.titled, .closable],
@@ -80,7 +80,7 @@ class QuotaSettingsWindow: NSWindowController, NSWindowDelegate {
         window.isReleasedWhenClosed = false
         window.contentView = tabs
         window.delegate = self
-        content = addTab("通用")
+        content = addTab(L("settings.general"))
         window.center()
     }
 
@@ -158,7 +158,7 @@ class QuotaSettingsWindow: NSWindowController, NSWindowDelegate {
     /// Edit the popover ranking independently of the rail and status item.
     /// Keep the moved provider selected and notify the caller only after saving.
     func providerOrder(defaults: UserDefaults = .standard, onChange: @escaping () -> Void) {
-        let title = "额度卡片顺序"
+        let title = L("settings.quotaOrder")
         let label = NSTextField(labelWithString: title)
         label.widthAnchor.constraint(equalToConstant: 150).isActive = true
         let picker = NSPopUpButton(frame: .zero, pullsDown: false)
@@ -177,11 +177,11 @@ class QuotaSettingsWindow: NSWindowController, NSWindowDelegate {
             button.setAccessibilityLabel(title)
             return button
         }
-        let up = arrow("arrow.up", title: "上移额度卡片")
-        let down = arrow("arrow.down", title: "下移额度卡片")
-        let reset = NSButton(title: "重置", target: self, action: #selector(runCommand(_:)))
+        let up = arrow("arrow.up", title: L("settings.moveUp"))
+        let down = arrow("arrow.down", title: L("settings.moveDown"))
+        let reset = NSButton(title: L("settings.reset"), target: self, action: #selector(runCommand(_:)))
         reset.bezelStyle = .rounded
-        reset.setAccessibilityLabel("重置额度卡片顺序")
+        reset.setAccessibilityLabel(L("settings.resetOrder"))
 
         var order = QuotaProviderOrder.load(from: defaults)
         func updateButtons(_ index: Int) {
@@ -317,11 +317,11 @@ class QuotaSettingsWindow: NSWindowController, NSWindowDelegate {
     /// Keep progress and the installed version in a stable row; both entry
     /// points share the same in-flight request in AppDelegate.
     func updateRow(version: String, onCheck: @escaping () -> Void) -> NSButton {
-        let label = NSTextField(labelWithString: "当前版本 \(version)")
+        let label = NSTextField(labelWithString: L("settings.version", version))
         label.textColor = .secondaryLabelColor
-        let button = NSButton(title: "检查更新…", target: self, action: #selector(runCommand(_:)))
+        let button = NSButton(title: L("common.checkUpdate"), target: self, action: #selector(runCommand(_:)))
         button.bezelStyle = .rounded
-        button.widthAnchor.constraint(equalToConstant: 112).isActive = true
+        button.widthAnchor.constraint(greaterThanOrEqualToConstant: 112).isActive = true
         commands[ObjectIdentifier(button)] = onCheck
         let row = NSStackView(views: [label, button])
         row.alignment = .centerY

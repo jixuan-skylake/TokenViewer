@@ -36,7 +36,7 @@ private let storageName = "AIQuotaBar"
 /// 　  网址契约、实例定址、逐事件身份、预算、稳定 ID、reload / 就绪等待与节能行为均未改动。
 /// 0.2.19 / build 21：新增真实展开态图标 U+E027，保留 U+E02A；字段边界与缺值行为不变。
 /// 0.2.20 / build 22：兼容 2026-12-02 实测周标题图标 U+F003，其余字段与权限不变。
-let appVersion = "1.0.0"
+let appVersion = "1.0.1"
 private let keychainService = "AIQuotaBar"
 
 struct AppConfig: Codable {
@@ -111,6 +111,19 @@ struct QuotaProgress {
     let percent: Double
     let valueText: String
     let detail: String?
+    // Typed dates for presentation only; detail retains source/CLI text.
+    let displayResetAt: Date?
+    let displayReceivedAt: Date?
+
+    init(label: String, percent: Double, valueText: String, detail: String?,
+         displayResetAt: Date? = nil, displayReceivedAt: Date? = nil) {
+        self.label = label
+        self.percent = percent
+        self.valueText = valueText
+        self.detail = detail
+        self.displayResetAt = displayResetAt
+        self.displayReceivedAt = displayReceivedAt
+    }
 
     var clampedPercent: Double {
         min(100, max(0, percent))
@@ -138,6 +151,9 @@ struct QuotaCard {
     let quotaSourceLabel: String?
     /// A reported Codex credit balance, not dollars or a rate-limit percent.
     let codexCreditsBalance: Decimal?
+    // Presentation provenance only; never used for collection or matching.
+    let displayWallet: (receipt: DSHWalletReceipt, minutes: Int)?
+    let displayKimiFailure: KimiCodeFailure?
 
     var codexCreditsText: String? {
         codexCreditsBalance.map { $0.formatted(.number.precision(.fractionLength(0...10))) + " Credits" }
@@ -181,7 +197,9 @@ struct QuotaCard {
         reusedAt: Date? = nil,
         note: String? = nil,
         quotaSourceLabel: String? = nil,
-        codexCreditsBalance: Decimal? = nil
+        codexCreditsBalance: Decimal? = nil,
+        displayWallet: (receipt: DSHWalletReceipt, minutes: Int)? = nil,
+        displayKimiFailure: KimiCodeFailure? = nil
     ) {
         self.provider = provider
         self.headline = headline
@@ -195,6 +213,8 @@ struct QuotaCard {
         self.note = note
         self.quotaSourceLabel = quotaSourceLabel
         self.codexCreditsBalance = codexCreditsBalance
+        self.displayWallet = displayWallet
+        self.displayKimiFailure = displayKimiFailure
     }
 }
 
@@ -233,6 +253,17 @@ enum QuotaMood: Equatable {
         case .unknown: return "额度未知"
         }
     }
+
+    // Keep the diagnostic label intact; only the status item uses this copy.
+    var displayAccessibilityLabel: String {
+        switch self {
+        case .happy: return L("mood.happy")
+        case .steady: return L("mood.steady")
+        case .worried: return L("mood.worried")
+        case .urgent: return L("mood.urgent")
+        case .unknown: return L("mood.unknown")
+        }
+    }
 }
 
 enum StatusDisplayMode: String, CaseIterable {
@@ -257,10 +288,10 @@ enum StatusDisplayMode: String, CaseIterable {
 
     var menuTitle: String {
         switch self {
-        case .split: return "双行 A/C"
-        case .lowest: return "最低额度"
-        case .claude: return "只显示 Claude"
-        case .codex: return "只显示 Codex"
+        case .split: return L("menu.split")
+        case .lowest: return L("menu.lowest")
+        case .claude: return L("menu.claude")
+        case .codex: return L("menu.codex")
         }
     }
 }
@@ -326,10 +357,10 @@ enum ClaudeStatusMetric: String, CaseIterable {
 
     var menuTitle: String {
         switch self {
-        case .currentSession: return "Claude: Current Session"
-        case .allModels: return "Claude: All Models"
-        case .claudeDesign: return "Claude: Claude Design"
-        case .fable: return "Claude: Fable（本周）"
+        case .currentSession: return L("metric.menuClaude", L("metric.current"))
+        case .allModels: return L("metric.menuClaude", L("metric.all"))
+        case .claudeDesign: return L("metric.menuClaude", "Claude Design")
+        case .fable: return L("metric.menuFable")
         }
     }
 }
@@ -558,10 +589,10 @@ enum VisualizationStyle: String, CaseIterable {
 
     var menuTitle: String {
         switch self {
-        case .bars: return "长条"
-        case .rings: return "圆环"
-        case .segments: return "分段刻度"
-        case .ruler: return "标尺"
+        case .bars: return L("menu.bars")
+        case .rings: return L("menu.rings")
+        case .segments: return L("menu.segments")
+        case .ruler: return L("menu.ruler")
         }
     }
 }
@@ -603,10 +634,10 @@ enum RefreshCadence: String, CaseIterable {
 
     var menuTitle: String {
         switch self {
-        case .oneMinute: return "每 1 分钟刷新"
-        case .threeMinutes: return "每 3 分钟刷新"
-        case .fiveMinutes: return "每 5 分钟刷新"
-        case .tenMinutes: return "每 10 分钟刷新"
+        case .oneMinute: return L("menu.one")
+        case .threeMinutes: return L("menu.three")
+        case .fiveMinutes: return L("menu.five")
+        case .tenMinutes: return L("menu.ten")
         }
     }
 }
@@ -2923,7 +2954,7 @@ final class QuotaDashboardView: NSView {
             color: .labelColor
         )
         drawText(
-            "\(style.menuTitle)视图",
+            L("diagnostics.style", style.menuTitle),
             in: NSRect(x: bounds.width - padding - 110, y: y + 1, width: 110, height: 18),
             font: .systemFont(ofSize: 12, weight: .medium),
             color: .secondaryLabelColor,
@@ -2933,7 +2964,7 @@ final class QuotaDashboardView: NSView {
 
         if isRefreshing {
             drawText(
-                "正在刷新网页额度...",
+                L("diagnostics.loading"),
                 in: NSRect(x: padding, y: y, width: contentWidth, height: 18),
                 font: .systemFont(ofSize: 12),
                 color: .secondaryLabelColor
@@ -2941,14 +2972,14 @@ final class QuotaDashboardView: NSView {
         } else if let snapshot {
             let note = cadenceNote.map { " · \($0)" } ?? ""
             drawText(
-                "更新于 \(Formatters.date(snapshot.updatedAt))\(note)",
+                L("diagnostics.updated", QuotaDisplay.date(snapshot.updatedAt), note),
                 in: NSRect(x: padding, y: y, width: contentWidth, height: 18),
                 font: .systemFont(ofSize: 12),
                 color: .secondaryLabelColor
             )
         } else {
             drawText(
-                "尚未读取数据",
+                L("diagnostics.noData"),
                 in: NSRect(x: padding, y: y, width: contentWidth, height: 18),
                 font: .systemFont(ofSize: 12),
                 color: .secondaryLabelColor
@@ -3014,13 +3045,13 @@ final class QuotaDashboardView: NSView {
         NSBezierPath(ovalIn: dotRect).fill()
 
         drawText(
-            card.provider,
+            QuotaDisplay.provider(card),
             in: NSRect(x: rect.minX + 30, y: rect.minY + 12, width: rect.width - 44, height: 18),
             font: .systemFont(ofSize: 13, weight: .semibold),
             color: .labelColor
         )
         drawText(
-            card.headline,
+            QuotaDisplay.headline(card),
             in: NSRect(x: rect.minX + 14, y: rect.minY + 33, width: rect.width - 28, height: 18),
             font: .systemFont(ofSize: 12),
             color: .secondaryLabelColor
@@ -3056,7 +3087,7 @@ final class QuotaDashboardView: NSView {
         var y = rect.minY
         for item in progressItems.prefix(6) {
             drawText(
-                item.label,
+                QuotaDisplay.metric(item.label),
                 in: NSRect(x: rect.minX, y: y, width: rect.width - 110, height: 17),
                 font: .systemFont(ofSize: 12, weight: .medium),
                 color: .labelColor
@@ -3080,7 +3111,7 @@ final class QuotaDashboardView: NSView {
                 NSBezierPath(roundedRect: fillRect, xRadius: 4.5, yRadius: 4.5).fill()
             }
 
-            if let detail = item.detail, !detail.isEmpty {
+            if let detail = QuotaDisplay.detail(item), !detail.isEmpty {
                 drawText(
                     detail,
                     in: NSRect(x: rect.minX, y: y + 34, width: rect.width, height: 14),
@@ -3130,13 +3161,13 @@ final class QuotaDashboardView: NSView {
                 alignment: .center
             )
             drawText(
-                compactLabel(item.label),
+                compactLabel(QuotaDisplay.metric(item.label)),
                 in: NSRect(x: originX + 4, y: originY + 56, width: cellWidth - 8, height: 17),
                 font: .systemFont(ofSize: 10, weight: .medium),
                 color: .secondaryLabelColor,
                 alignment: .center
             )
-            if let detail = item.detail {
+            if let detail = QuotaDisplay.detail(item) {
                 drawText(
                     compactDetail(detail),
                     in: NSRect(x: originX + 4, y: originY + 70, width: cellWidth - 8, height: 14),
@@ -3152,7 +3183,7 @@ final class QuotaDashboardView: NSView {
         let visible = Array(details.prefix(3))
         if visible.isEmpty {
             drawText(
-                "暂无可视化百分比",
+                L("diagnostics.noMetrics"),
                 in: NSRect(x: rect.minX, y: rect.minY, width: rect.width, height: 18),
                 font: .systemFont(ofSize: 11),
                 color: .tertiaryLabelColor
@@ -3224,27 +3255,27 @@ final class QuotaDashboardView: NSView {
 enum ReadDetailsText {
     static func render(snapshot: Snapshot?, style: VisualizationStyle, isRefreshing: Bool, lastRefreshAt: Date?) -> String {
         var lines: [String] = []
-        lines.append("\(appName) \(appVersion) · 本次读取详情")
-        lines.append("视图: \(style.menuTitle) · \(isRefreshing ? "正在刷新（显示的是上一轮结果）" : "空闲")")
+        lines.append(L("diagnostics.title", "\(appName) \(appVersion)"))
+        lines.append(L("diagnostics.view", style.menuTitle, isRefreshing ? L("diagnostics.refreshing") : L("diagnostics.idle")))
         guard let snapshot else {
             lines.append("")
-            lines.append("尚未读取过数据。点「立即刷新」后再打开。")
+            lines.append(L("diagnostics.empty"))
             return lines.joined(separator: "\n")
         }
-        lines.append("本轮刷新时间: \(Formatters.date(snapshot.updatedAt))")
+        lines.append(L("diagnostics.current", QuotaDisplay.date(snapshot.updatedAt)))
         if let lastRefreshAt {
-            lines.append("上次刷新: \(Formatters.date(lastRefreshAt))")
+            lines.append(L("diagnostics.last", QuotaDisplay.date(lastRefreshAt)))
         }
         lines.append("")
         for card in snapshot.cards where card.provider.hasSuffix("网页额度") {
-            lines.append("\(card.status.menuPrefix) \(card.displayProvider): \(card.headline)")
+            lines.append("\(card.status.menuPrefix) \(QuotaDisplay.provider(card)): \(QuotaDisplay.headline(card))")
             if let note = card.note {
                 lines.append("  ⚠ \(note)")
             }
             if let confirmedAt = card.confirmedAt {
-                lines.append("  本轮已确认新鲜值: \(Formatters.date(confirmedAt))")
+                lines.append(L("diagnostics.confirmed", QuotaDisplay.date(confirmedAt)))
             } else {
-                lines.append("  本轮未确认新鲜值（状态栏显示的是上次成功值，或无数据）")
+                lines.append(L("diagnostics.notConfirmed"))
             }
             for detail in card.details {
                 lines.append("  - \(detail)")
@@ -3253,18 +3284,18 @@ enum ReadDetailsText {
         }
         let localCards = snapshot.cards.filter { !$0.provider.hasSuffix("网页额度") }
         if !localCards.isEmpty {
-            lines.append("本机记录:")
+            lines.append(L("diagnostics.local"))
             for card in localCards {
-                lines.append("  \(card.status.menuPrefix) \(card.provider): \(card.headline)")
+                lines.append("  \(card.status.menuPrefix) \(QuotaDisplay.provider(card)): \(QuotaDisplay.headline(card))")
             }
             lines.append("")
         }
         if !snapshot.diagnosticsLines.isEmpty {
-            lines.append("浏览器实例诊断:")
+            lines.append(L("diagnostics.browser"))
             lines.append(contentsOf: snapshot.diagnosticsLines.map { "  \($0)" })
             lines.append("")
         }
-        lines.append("说明: 本窗口只显示已保存的上一轮结果，不会重新抓取网页；点「立即刷新」后再打开可查看新结果。")
+        lines.append(L("diagnostics.hint"))
         return lines.joined(separator: "\n")
     }
 }
@@ -3683,56 +3714,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             controller = settingsWindow
         } else {
             controller = QuotaSettingsWindow(size: NSSize(width: 560, height: 660))
-            controller.section("显示")
-            controller.picker("外观", values: QuotaAppearance.allCases,
+            controller.section(L("settings.display"))
+            let launchLanguage = AppLanguage.load(from: .standard)
+            controller.picker(L("language.label"), values: AppLanguage.allCases,
+                              selected: launchLanguage, label: { $0.title }) { choice in
+                choice.save(to: .standard)
+            }
+            controller.addHint(L("language.restart"))
+            controller.picker(L("settings.appearance"), values: QuotaAppearance.allCases,
                               selected: quotaAppearance, label: { $0.title }) { [weak self] mode in
                 self?.setQuotaAppearance(mode)
             }
-            controller.picker("额度图形", values: VisualizationStyle.allCases,
+            controller.picker(L("settings.chart"), values: VisualizationStyle.allCases,
                               selected: visualStyle, label: { $0.menuTitle }) { [weak self] style in
                 self?.setVisualStyle(style)
             }
-            controller.picker("菜单栏显示", values: StatusDisplayMode.allCases,
+            controller.picker(L("settings.menuBar"), values: StatusDisplayMode.allCases,
                               selected: statusMode, label: { $0.menuTitle }) { [weak self] mode in
                 self?.setStatusMode(mode)
             }
-            claudeMetricPicker = controller.picker("Claude 显示指标", values: ClaudeStatusMetric.allCases,
+            claudeMetricPicker = controller.picker(L("settings.claudeMetric"), values: ClaudeStatusMetric.allCases,
                               selected: claudeStatusMetric, label: { $0.menuTitle }) { [weak self] metric in
                 self?.setClaudeStatusMetric(metric)
             }
             controller.providerOrder { [weak self] in self?.glassPopover.rebuildProviderOrder() }
-            controller.shortcuts([("用量趋势…", { [weak self] in self?.showUsageTrend() })])
-            railCheckbox = controller.toggle("显示贴边浮条", enabled: railEnabled) { [weak self] enabled in
+            controller.shortcuts([(L("settings.trends"), { [weak self] in self?.showUsageTrend() })])
+            railCheckbox = controller.toggle(L("settings.railShow"), enabled: railEnabled) { [weak self] enabled in
                 self?.setRailEnabled(enabled)
             }
-            controller.picker("浮条字号", values: QuotaRailTextSize.allCases,
+            controller.picker(L("settings.railSize"), values: QuotaRailTextSize.allCases,
                               selected: railTextSize, label: { $0.title }) { [weak self] size in
                 guard let self else { return }
                 self.railTextSize = size
                 UserDefaults.standard.set(size.rawValue, forKey: QuotaRailTextSize.key)
                 self.rebuildMenu()
             }
-            controller.picker("浮条圆环粗细", values: QuotaRailRingWeight.allCases,
+            controller.picker(L("settings.railWeight"), values: QuotaRailRingWeight.allCases,
                               selected: railRingWeight, label: { $0.title }) { [weak self] weight in
                 guard let self else { return }
                 self.railRingWeight = weight
                 UserDefaults.standard.set(weight.rawValue, forKey: QuotaRailRingWeight.key)
                 self.rebuildMenu()
             }
-            controller.section("刷新与节能")
-            controller.picker("本机刷新频率", values: RefreshCadence.allCases,
+            controller.section(L("settings.refreshPower"))
+            controller.picker(L("settings.cadence"), values: RefreshCadence.allCases,
                               selected: refreshCadence, label: { $0.menuTitle }) { [weak self] cadence in
                 self?.setRefreshCadence(cadence)
             }
-            controller.toggle("节能模式（睡眠／息屏暂停，低电量间隔至少 10 分钟）", enabled: powerSavingEnabled) { [weak self] enabled in
+            controller.toggle(L("settings.powerSaving"), enabled: powerSavingEnabled) { [weak self] enabled in
                 self?.setPowerSaving(enabled)
             }
-            controller.section("诊断")
+            controller.section(L("settings.diagnostics"))
             controller.shortcuts([
-                ("打开配置文件", { [weak self] in self?.configStore.openConfigFile() }),
-                ("读取诊断…", { [weak self] in self?.showReadDetails() })
+                (L("settings.openConfig"), { [weak self] in self?.configStore.openConfigFile() }),
+                (L("settings.readDetails"), { [weak self] in self?.showReadDetails() })
             ])
-            controller.section("软件更新")
+            controller.section(L("settings.software"))
             updateButton = controller.updateRow(version: appVersion) { [weak self] in self?.checkForUpdates() }
             refreshUpdateButton()
             settingsWindow = controller
@@ -3775,51 +3812,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         state.kimiConnected = kimiSelection != nil
         state.kimiBusy = kimiFlow.busy || readingKimi
         if let selection = kimiSelection {
-            state.kimiPaths = "Node：\(selection.node.path)\n入口：\(selection.entry.path)"
+            state.kimiPaths = L("kimi.paths", selection.node.path, selection.entry.path)
         }
         if kimiConnecting {
-            state.kimiStatus = "正在校验安装与版本…"
+            state.kimiStatus = L("kimi.checkingInstall")
         } else if kimiFlow.locating {
-            state.kimiStatus = "正在查找 CLI…"
+            state.kimiStatus = L("kimi.searching")
         } else if kimiFlow.preselection != nil {
-            state.kimiStatus = "请确认检测到的 CLI"
+            state.kimiStatus = L("kimi.confirmCLI")
         } else if kimiFlow.hasPinInFlight {
-            state.kimiStatus = "正在结束…"
+            state.kimiStatus = L("kimi.stopping")
         } else if kimiSelection == nil {
-            state.kimiStatus = kimiConnectMessage ?? "未连接"
+            state.kimiStatus = kimiConnectMessage ?? L("common.disconnected")
         } else if readingKimi {
-            state.kimiStatus = "正在读取…"
+            state.kimiStatus = L("common.reading")
         } else if let message = kimiConnectMessage {
-            state.kimiStatus = "保留原连接 · \(message)"
+            state.kimiStatus = L("kimi.kept", message)
         } else if kimiReadConsent.awaiting {
-            state.kimiStatus = "已校验 · 点击「立即读取」"
+            state.kimiStatus = L("kimi.verified")
         } else if let reading = kimiStore.reading {
-            let windows = reading.windows.map { "\($0.kind.title) \(Formatters.percentCompact($0.remainingPercent))%" }
-            state.kimiStatus = "已连接 · 读取于 \(Formatters.clock(reading.observedAt)) · " + windows.joined(separator: "  ")
+            let windows = reading.windows.map { "\(QuotaDisplay.metric($0.kind.title)) \(Formatters.percentCompact($0.remainingPercent))%" }
+            state.kimiStatus = L("kimi.readingAt", QuotaDisplay.date(reading.observedAt, timeOnly: true), windows.joined(separator: "  "))
         } else if let failure = kimiStore.lastFailure {
-            state.kimiStatus = "已连接 · 本次不可用：\(failure.summary)"
+            state.kimiStatus = L("kimi.unavailable", QuotaDisplay.kimiError(failure))
         } else {
-            state.kimiStatus = "已连接 · 等待读取"
+            state.kimiStatus = L("kimi.waiting")
         }
         state.dshEnabled = dshWalletEnabled
         let preview = currentWalletPreview(inspectHostWhenOff: true)
         state.dshPreviewAvailable = preview != .unsupported
         switch preview {
         case .unsupported:
-            state.dshStatus = "需要受支持的 DeepSeek Harness 桌面版"
+            state.dshStatus = L("setup.desktopRequired")
         case .off:
-            state.dshStatus = "已关闭"
+            state.dshStatus = L("dsh.off")
         case .unavailable:
-            state.dshStatus = "没有可读取的本机收据"
+            state.dshStatus = L("dsh.noReceipt")
         case .expired:
-            state.dshStatus = "本机收据已过期（15 分钟）"
+            state.dshStatus = L("dsh.expired")
         case let .snapshot(receipt):
             switch receipt.status {
-            case .signedOut: state.dshStatus = "DSH 报告未登录"
-            case .failed: state.dshStatus = "DSH 报告读取失败"
+            case .signedOut: state.dshStatus = L("dsh.signedOut")
+            case .failed: state.dshStatus = L("dsh.failed")
             default:
                 let card = DSHWalletQuota.card(receipt)
-                state.dshStatus = "\(card.headline) · \(DSHWalletQuota.compactValue(card))"
+                state.dshStatus = "\(QuotaDisplay.headline(card)) · \(QuotaDisplay.walletValue(card))"
             }
         }
         return state
@@ -3875,17 +3912,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func confirmKimiPreselection(_ shown: KimiConnectionFlow.Preselection, in window: NSWindow) {
         updateQuotaSetup()
         let alert = NSAlert()
-        alert.messageText = "确认 Kimi Code 安装"
-        alert.informativeText = """
-        Node：\(shown.pair.node)
-        Kimi Code：\(shown.pair.entry)
-
-        只继续你亲自安装并信任的 CLI。本机校验不能证明下载来源。
-        「信任并读取」将校验并执行上面这对文件，通过后使用已有登录查询额度，并沿用当前刷新设置。CLI 可能续期自己的登录；TokenViewer 不读取登录文件。
-        """
+        alert.messageText = L("kimi.confirm")
+        alert.informativeText = L("kimi.confirmBody", shown.pair.node, shown.pair.entry)
         // Enter on the initial sheet must not implicitly grant the first read.
-        let approve = alert.addButton(withTitle: "信任并读取")
-        let cancel = alert.addButton(withTitle: "取消")
+        let approve = alert.addButton(withTitle: L("kimi.trust"))
+        let cancel = alert.addButton(withTitle: L("common.cancel"))
         approve.keyEquivalent = ""
         cancel.keyEquivalent = "\r"
         alert.beginSheetModal(for: window) { [weak self] response in
@@ -3914,8 +3945,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             refreshKimi(.confirmedSelection)
         case let .failure(failure):
             kimiConnectMessage = failure == .notConfigured
-                ? "未找到受支持的 npm 安装 · 查看官方安装与登录"
-                : "校验未通过：\(failure.summary)"
+                ? L("kimi.unsupportedInstall")
+                : L("kimi.validation", QuotaDisplay.kimiError(failure))
         }
         rebuildMenu()
         updateQuotaSetup()
@@ -3924,16 +3955,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showKimiInstallHelp() {
         guard let window = settingsWindow?.window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "安装并登录 Kimi Code"
-        alert.informativeText = """
-        1. 按官方说明选择 npm 安装：Node 22.19.0+，npm 包 @moonshot-ai/kimi-code@2.8.1。
-        2. 自己打开官方 kimi CLI，输入 /login，选择 Kimi Code 登录。
-        3. 回来点「查找 CLI」，核对路径后再决定是否信任并读取。
-
-        本版只支持 /opt/homebrew 或 /usr/local 的同前缀 npm 安装，不支持独立安装器生成的 kimi 二进制。
-        """
-        alert.addButton(withTitle: "打开官方说明")
-        alert.addButton(withTitle: "关闭")
+        alert.messageText = L("kimi.install")
+        alert.informativeText = L("kimi.installBody")
+        alert.addButton(withTitle: L("kimi.officialInstructions"))
+        alert.addButton(withTitle: L("common.close"))
         alert.beginSheetModal(for: window) { response in
             if response == .alertFirstButtonReturn {
                 NSWorkspace.shared.open(URL(string: "https://www.kimi.com/code/docs/en/kimi-code-cli/guides/getting-started")!)
@@ -3994,8 +4019,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         let app = Self.dshDesktopApplication()
         let canPreview = DSHWalletQuota.supportsPreview(dshPreviewHost())
         let alert = NSAlert()
-        alert.messageText = "连接 DeepSeek Harness 钱包"
-        alert.informativeText = note ?? (canPreview ? "本机手动生成的收据显示在「额度」。" : "当前桌面版本不能启用收据预览。")
+        alert.messageText = L("dsh.connect")
+        alert.informativeText = note ?? (canPreview ? L("dsh.receiptHint") : L("dsh.previewUnavailable"))
         alert.accessoryView = DSHWalletGuideView(frame: NSRect(x: 0, y: 0, width: 385, height: 230))
         enum Action { case preview, copy, open, advanced, close }
         var actions: [Action] = []
@@ -4006,12 +4031,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             if action == .preview { button.keyEquivalent = "" }
         }
         if canPreview {
-            button(dshWalletEnabled ? "检查本机收据" : "已安装，启用预览", .preview)
+            button(dshWalletEnabled ? L("dsh.checkReceipt") : L("dsh.enablePreview"), .preview)
         }
-        button(app == nil ? "复制扩展路径" : "复制路径并打开 DSH", .copy)
-        if !canPreview { button(app == nil ? "官方桌面说明" : "打开 DeepSeek Harness", .open) }
-        button("高级：桌面 CLI…", .advanced)
-        button("关闭", .close)
+        button(app == nil ? L("dsh.copyPackage") : L("dsh.copyOpen"), .copy)
+        if !canPreview { button(app == nil ? L("dsh.desktopHelp") : L("dsh.open"), .open) }
+        button(L("dsh.advanced"), .advanced)
+        button(L("common.close"), .close)
         alert.beginSheetModal(for: window) { [weak self] response in
             let index = response.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
             guard let self, actions.indices.contains(index) else { return }
@@ -4027,16 +4052,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         // Only this explicit action writes a path to the pasteboard.
                         NSPasteboard.general.clearContents()
                         guard NSPasteboard.general.setString(prepared.path, forType: .string) else {
-                            self.showDSHGuide(package: prepared, note: "扩展已准备，但路径未复制。请重试。")
+                            self.showDSHGuide(package: prepared, note: L("dsh.notCopied"))
                             return
                         }
                         if let app {
                             self.openDSHDesktop(app, package: prepared)
                         } else {
-                            self.showDSHGuide(package: prepared, note: "已复制扩展路径。打开桌面版后可在插件页粘贴。")
+                            self.showDSHGuide(package: prepared, note: L("dsh.copied"))
                         }
                     } catch {
-                        self.showDSHGuide(package: package, note: "未能安全准备扩展副本。请确认使用完整的 TokenViewer 应用包，并重试。")
+                        self.showDSHGuide(package: package, note: L("dsh.packageError"))
                     }
                 case .open:
                     if let app {
@@ -4054,13 +4079,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private func openDSHDesktop(_ app: URL, package: URL?) {
         guard Self.dshDesktopApplication() == app else {
-            showDSHGuide(package: package, note: "DeepSeek Harness 的位置已变更，请重试。")
+            showDSHGuide(package: package, note: L("dsh.locationChanged"))
             return
         }
         NSWorkspace.shared.openApplication(at: app, configuration: NSWorkspace.OpenConfiguration()) {
             [weak self] _, error in
             guard error != nil else { return }
-            DispatchQueue.main.async { self?.showDSHGuide(package: package, note: "未能打开 DeepSeek Harness。") }
+            DispatchQueue.main.async { self?.showDSHGuide(package: package, note: L("dsh.openFailed")) }
         }
     }
 
@@ -4075,34 +4100,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func showDSHDesktopCLI(package: URL?) {
         guard let window = settingsWindow?.window, window.attachedSheet == nil else { return }
         let alert = NSAlert()
-        alert.messageText = "使用桌面自带的 dsh（备选）"
-        alert.informativeText = """
-        先打开 DeepSeek Harness 桌面版一次，再彻底退出（⌘Q，不只是关窗）。命令必须使用桌面应用内的 dsh 和 desktop 配置，npm 安装的 dsh 不能修改桌面配置。执行完成后重新打开 DSH。TokenViewer 不会执行这些命令。
-
-        通用桌面读取尚未验收。受支持的桌面版本可选择本机预览：在 DSH 手动运行 /tokenviewer-wallet 生成收据，然后回到 TokenViewer 检查。
-        """
+        alert.messageText = L("dsh.desktopCLI")
+        alert.informativeText = L("dsh.desktopBody")
         if let app = Self.dshDesktopApplication() {
             let runtime = app.appendingPathComponent(DSHSetupPackage.runtimeRelativePath).path
             if FileManager.default.isExecutableFile(atPath: runtime) {
-                alert.informativeText += "\n\n移除：" + DSHSetupPackage.desktopCommand(runtime: runtime, action: .remove)
+                alert.informativeText += "\n\n" + L("dsh.remove", DSHSetupPackage.desktopCommand(runtime: runtime, action: .remove))
                 if let package {
                     let field = NSTextField(wrappingLabelWithString: DSHSetupPackage.desktopCommand(runtime: runtime, action: .add(package.path)))
                     field.frame = NSRect(x: 0, y: 0, width: 420, height: 92)
                     field.isSelectable = true
                     field.font = .monospacedSystemFont(ofSize: 11, weight: .regular)
-                    alert.informativeText += "\n\n安装命令在下方，可选中复制。"
+                    alert.informativeText += L("dsh.commandBelow")
                     alert.accessoryView = field
                 } else {
-                    alert.informativeText += "\n\n先返回「连接钱包」并复制扩展路径，再回来查看完整安装命令。"
+                    alert.informativeText += L("dsh.copyFirst")
                 }
             } else {
-                alert.informativeText += "\n\n未找到桌面自带的 CLI，请使用插件页。"
+                alert.informativeText += L("dsh.missingCLI")
             }
         } else {
-            alert.informativeText += "\n\n当前未检测到官方 DeepSeek Harness 桌面应用。"
+            alert.informativeText += L("dsh.missingApp")
         }
-        alert.addButton(withTitle: "返回钱包引导")
-        alert.addButton(withTitle: "关闭")
+        alert.addButton(withTitle: L("dsh.back"))
+        alert.addButton(withTitle: L("common.close"))
         alert.beginSheetModal(for: window) { [weak self] response in
             if response == .alertFirstButtonReturn {
                 DispatchQueue.main.async { self?.showDSHGuide(package: package) }
@@ -4242,7 +4263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private func refreshUpdateButton() {
-        updateButton?.title = checkingRelease ? "正在检查…" : "检查更新…"
+        updateButton?.title = checkingRelease ? L("update.checking") : L("common.checkUpdate")
         updateButton?.isEnabled = !checkingRelease
     }
 
@@ -4251,27 +4272,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         var link: URL?
         switch result {
         case let .success(.newer(tag, page)):
-            alert.messageText = "发现新版 \(tag)"
-            alert.informativeText = "当前版本 \(appVersion)。在 GitHub 发布页可以查看更新说明及可用安装包。"
+            alert.messageText = L("update.found", tag)
+            alert.informativeText = L("update.installed", appVersion)
             link = page
         case let .success(.noNewerStableRelease(tag)):
-            alert.messageText = "没有更新的正式版"
-            alert.informativeText = "当前版本 \(appVersion)；GitHub 正式版 \(tag)。"
+            alert.messageText = L("update.noNewer")
+            alert.informativeText = L("update.comparison", appVersion, tag)
         case .success(.noPublicStableRelease):
-            alert.messageText = "未找到公开正式版"
-            alert.informativeText = "可以打开 GitHub 发布页确认。"
+            alert.messageText = L("update.noPublic")
+            alert.informativeText = L("update.confirm")
             link = ReleaseUpdate.releases
         case let .failure(error):
-            alert.messageText = "暂时无法检查更新"
+            alert.messageText = L("update.error")
             if case ReleaseUpdate.Failure.rateLimited = error {
-                alert.informativeText = "GitHub 暂时限制了查询次数，请稍后重试。"
+                alert.informativeText = L("update.rateLimited")
             } else {
-                alert.informativeText = "请确认网络可以访问 GitHub，或直接打开发布页。"
+                alert.informativeText = L("update.network")
             }
             link = ReleaseUpdate.releases
         }
-        alert.addButton(withTitle: link == nil ? "好" : "打开发布页")
-        if link != nil { alert.addButton(withTitle: "关闭") }
+        alert.addButton(withTitle: link == nil ? L("common.ok") : L("update.open"))
+        if link != nil { alert.addButton(withTitle: L("common.close")) }
         let finish: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             self?.checkingRelease = false
             self?.refreshUpdateButton()
@@ -4416,7 +4437,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         guard claudeStatusMetric != metric else { return }
         claudeStatusMetric = metric
         metric.save()
-        claudeMetricPicker?.selectItem(withTitle: metric.menuTitle)
+        if let index = ClaudeStatusMetric.allCases.firstIndex(of: metric) {
+            claudeMetricPicker?.selectItem(at: index)
+        }
         if let snapshot {
             applyStatusDisplay(snapshot)
         }
@@ -4451,7 +4474,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     private var autoRefreshPauseReason: String? {
-        firstRunSetupOpen ? "等待首次接入" : schedulerPolicy.pauseReason
+        firstRunSetupOpen ? L("menu.firstRun") : schedulerPolicy.pauseReason
     }
 
     /// 一次性定时器 + 每轮重排：间隔可随低电量状态变化，手动刷新后自动顺延，也不会出现补刷堆积。
@@ -4611,8 +4634,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
         button.imagePosition = .imageOnly
         button.title = ""
-        button.toolTip = "\(mood.accessibilityLabel) · \(title) · 点击查看 AI 额度"
-        button.setAccessibilityTitle("\(mood.accessibilityLabel) \(title)")
+        let accessibleTitle = "\(mood.displayAccessibilityLabel) · \(title)"
+        button.toolTip = L("menu.clickQuota", accessibleTitle)
+        button.setAccessibilityTitle(accessibleTitle)
     }
 
     private func applyStatusTitle(_ title: String, showIcon: Bool = true, mood: QuotaMood? = nil) {
@@ -4630,8 +4654,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         } else {
             button.title = title
         }
-        let moodPrefix = mood.map { "\($0.accessibilityLabel) · " } ?? ""
-        button.toolTip = "\(moodPrefix)\(title) · 点击查看 AI 额度"
+        let moodPrefix = mood.map { $0.displayAccessibilityLabel + " · " } ?? ""
+        button.toolTip = L("menu.clickQuota", moodPrefix + title)
         button.setAccessibilityTitle("\(moodPrefix)\(title)")
     }
 
@@ -4645,7 +4669,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         button.image = statusIcon
         button.imagePosition = .imageOnly
         button.title = ""
-        button.toolTip = "\(appName) · 点击查看额度"
+        button.toolTip = L("menu.clickSimple", appName)
         button.setAccessibilityTitle(appName)
     }
 
@@ -4715,15 +4739,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     /// 菜单第一行：让用户一眼知道数据新鲜度与当前节能状态。
     private func cadenceStatusLine() -> String {
         if let reason = autoRefreshPauseReason {
-            return "自动刷新: 已暂停（\(reason)）"
+            return L("menu.paused", reason == "系统睡眠" ? L("menu.systemSleeping") : reason == "屏幕关闭" ? L("menu.screenSleeping") : reason)
         }
         let minutes = effectiveRefreshInterval / 60
         let minutesText = minutes == minutes.rounded() ? "\(Int(minutes))" : String(format: "%.1f", minutes)
-        var text = "自动刷新: 每 \(minutesText) 分钟"
+        var text = L("menu.interval", minutesText)
         if isLowPowerRelaxed {
-            text += "（低电量已放宽）"
+            text += L("menu.lowPower")
         } else if powerSavingEnabled {
-            text += "（节能模式开）"
+            text += L("menu.powerSaving")
         }
         return text
     }
@@ -4731,16 +4755,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private func freshnessLine() -> String {
         var parts: [String] = []
         if let lastSuccessAt {
-            parts.append("上次刷新 \(Formatters.clock(lastSuccessAt))")
+            parts.append(L("menu.last", QuotaDisplay.date(lastSuccessAt, timeOnly: true)))
         } else {
-            parts.append("尚未刷新")
+            parts.append(L("menu.noRefresh"))
         }
         if isRefreshing {
-            parts.append("正在刷新")
+            parts.append(L("common.refreshing"))
         } else if autoRefreshPauseReason != nil {
-            parts.append("唤醒后恢复")
+            parts.append(L("menu.wake"))
         } else if let nextAutoRefreshAt {
-            parts.append("下次 \(Formatters.clock(nextAutoRefreshAt))")
+            parts.append(L("menu.next", QuotaDisplay.date(nextAutoRefreshAt, timeOnly: true)))
         }
         return parts.joined(separator: " · ")
     }
@@ -4748,18 +4772,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func makeMenu() -> NSMenu {
         let menu = NSMenu()
 
-        addAction(menu, title: "立即刷新", action: #selector(refreshMenuAction(_:)))
-        addAction(menu, title: "用量趋势…", action: #selector(showUsageTrendAction(_:)))
-        addAction(menu, title: "设置…", action: #selector(showSettingsAction(_:)))
+        addAction(menu, title: L("common.refresh"), action: #selector(refreshMenuAction(_:)))
+        addAction(menu, title: L("settings.trends"), action: #selector(showUsageTrendAction(_:)))
+        addAction(menu, title: L("common.settingsMenu"), action: #selector(showSettingsAction(_:)))
         addDisabled(menu, title: "  \(freshnessLine())")
 
         menu.addItem(.separator())
         if checkingRelease {
-            addDisabled(menu, title: "正在检查更新…")
+            addDisabled(menu, title: L("menu.checkingUpdate"))
         } else {
-            addAction(menu, title: "检查更新…", action: #selector(checkForUpdatesAction(_:)))
+            addAction(menu, title: L("common.checkUpdate"), action: #selector(checkForUpdatesAction(_:)))
         }
-        addAction(menu, title: "退出", action: #selector(quitAction(_:)))
+        addAction(menu, title: L("menu.quit"), action: #selector(quitAction(_:)))
         return menu
     }
 
@@ -5053,13 +5077,13 @@ enum SelfTest {
         let menu = delegate.makeMenu()
         withExtendedLifetime(delegate) {
             let titles = menu.items.map(\.title)
-            let routedActions = ["设置…", "立即刷新", "检查更新…", "退出"]
+            let routedActions = ["common.settingsMenu", "common.refresh", "common.checkUpdate", "menu.quit"].map { L($0) }
             reporter.check("设置、刷新与退出仍可直接使用", routedActions.allSatisfy { title in
                 guard let item = menu.item(withTitle: title) else { return false }
                 return item.action != nil && item.target === delegate
             })
             reporter.check("菜单未重复展示频率及图形设置",
-                           !titles.contains("每 5 分钟刷新") && !titles.contains("长条视图"))
+                           !titles.contains(L("menu.five")) && !titles.contains(L("diagnostics.style", L("menu.bars"))))
             reporter.check("原生右键菜单不重复绘制额度面板", menu.items.allSatisfy { $0.view == nil })
             let settings = delegate.makeSettingsWindow()
             guard let content = settings.window?.contentView else {
@@ -5073,9 +5097,9 @@ enum SelfTest {
             let controls = descendants(content).compactMap { $0 as? NSControl }
                 .filter { $0 is NSButton }
             reporter.check("设置包含调序及其他设置控件", controls.count >= 12)
-            reporter.check("设置包含检查更新", controls.contains { ($0 as? NSButton)?.title == "检查更新…" })
+            reporter.check("设置包含检查更新", controls.contains { ($0 as? NSButton)?.title == L("common.checkUpdate") })
             reporter.check("常规设置不再打开独立接入窗口", !controls.contains { ($0 as? NSButton)?.title == "接入额度…" })
-            reporter.check("读取诊断改从设置进入", controls.contains { ($0 as? NSButton)?.title == "读取诊断…" })
+            reporter.check("读取诊断改从设置进入", controls.contains { ($0 as? NSButton)?.title == L("settings.readDetails") })
             reporter.check("所有原生设置控件均位于窗口边界内", controls.allSatisfy {
                 let rect = content.convert($0.bounds, from: $0)
                 return rect.width > 0 && rect.height > 0 && content.bounds.contains(rect)
@@ -5086,7 +5110,7 @@ enum SelfTest {
             let sourceButtons = descendants(content).compactMap { $0 as? NSButton }
             reporter.equal("在原设置窗口选择额度来源页", settings.selectedTab, QuotaSetupWindow.tabTitle)
             reporter.check("额度来源页直接包含批量接入和权限入口",
-                           ["一键检测并接入", "打开辅助功能设置…"].allSatisfy { title in
+                           [L("setup.detect"), L("setup.accessibility")].allSatisfy { title in
                                sourceButtons.contains { $0.title == title }
                            })
             reporter.check("完整版额度来源页控件均位于窗口内", sourceButtons.allSatisfy {
@@ -5381,9 +5405,11 @@ enum SelfTest {
         reporter.check("拒绝把已用百分比当剩余", (try? AntigravityQuota.card([.gemini: [g[0], "Five hour used 95%"]])) == nil)
         let view = PenQuotaView(snapshot: card.map { Snapshot(updatedAt: Date(), cards: [$0]) },
                                 page: .quotas, style: .rings, installed: [.antigravity])
+        let shownTime = card?.confirmedAt.map { L("source.at", QuotaDisplay.date($0, timeOnly: true)) }
         reporter.check("主面板公布四个真实字段及读数时间",
-                       ["Gemini · 五小时 87%", "Gemini · 每周 63%", "Claude/GPT · 五小时 0%",
-                        "Claude/GPT · 每周 100%", "读取于"].allSatisfy { view.accessibilityLabel()?.contains($0) == true })
+                       ["\(QuotaDisplay.metric("Gemini · 五小时")) 87%", "\(QuotaDisplay.metric("Gemini · 每周")) 63%", "\(QuotaDisplay.metric("Claude/GPT · 五小时")) 0%",
+                        "\(QuotaDisplay.metric("Claude/GPT · 每周")) 100%"].allSatisfy { view.accessibilityLabel()?.contains($0) == true }
+                        && shownTime.map { view.accessibilityLabel()?.contains($0) == true } == true)
     }
 
     @MainActor private static func testQuotaSetup(_ reporter: TestReporter) {
@@ -5393,7 +5419,7 @@ enum SelfTest {
         }
         reporter.equal("只识别 Launch Services 找到的桌面端", discovered, [.deepSeek])
         reporter.equal("检测成功不冒充额度接入", QuotaSetupWindow.DesktopProvider.deepSeek.availability(in: discovered),
-                       "已安装 · 未接入")
+                       L("setup.installed"))
         reporter.check("仅新的安装自动弹出引导", QuotaSetupWindow.shouldShow(configExists: false, wasShown: false)
                        && !QuotaSetupWindow.shouldShow(configExists: true, wasShown: false)
                        && !QuotaSetupWindow.shouldShow(configExists: false, wasShown: true))
@@ -5416,7 +5442,7 @@ enum SelfTest {
         } && controls.allSatisfy {
             content.bounds.contains(content.convert($0.bounds, from: $0))
         })
-        for button in controls where button.title == "一键检测并接入" || button.title == "打开辅助功能设置…" {
+        for button in controls where button.title == L("setup.detect") || button.title == L("setup.accessibility") {
             button.performClick(nil)
         }
         reporter.check("额度来源不提供网页或登录操作", !controls.contains {
@@ -5424,20 +5450,20 @@ enum SelfTest {
         })
         reporter.equal("批量接入按钮触发一次读取", verifies, 1)
         reporter.equal("缺权限时按钮只开启设置入口", settingsOpens, 1)
-        let permissionButton = controls.first { $0.title == "打开辅助功能设置…" }
+        let permissionButton = controls.first { $0.title == L("setup.accessibility") }
         setup.update(snapshot: nil, checking: true, installed: [.antigravity], trusted: true)
         reporter.check("回到应用重新核权限，已授权时隐藏权限请求行为", permissionButton?.isEnabled == false)
         reporter.check("正在批量检测时禁用重复点击",
-                       controls.first { $0.title == "正在检测…" }?.isEnabled == false)
+                       controls.first { $0.title == L("common.checking") }?.isEnabled == false)
         let provider = QuotaRailProvider.claude.key
         let fresh = QuotaCard(provider: provider, headline: "", details: [], status: .ok, remainingUSD: nil,
                               statusBarHint: "0%", progress: [.init(label: "All models", percent: 0, valueText: "0%", detail: nil)],
                               confirmedAt: Date())
         let historic = QuotaCard(provider: provider, headline: "", details: [], status: .warning, remainingUSD: nil,
                                  statusBarHint: "0%", progress: fresh.progress, note: "stale")
-        reporter.equal("真实零额度仍是读到", QuotaSetupWindow.quotaStatus(for: provider, in: .init(updatedAt: Date(), cards: [fresh])), "已读到额度")
-        reporter.equal("缓存不等于本轮接入成功", QuotaSetupWindow.quotaStatus(for: provider, in: .init(updatedAt: Date(), cards: [historic])), "沿用上次额度")
-        reporter.equal("无记录表示尚未验证", QuotaSetupWindow.quotaStatus(for: provider, in: nil), "尚未验证")
+        reporter.equal("真实零额度仍是读到", QuotaSetupWindow.quotaStatus(for: provider, in: .init(updatedAt: Date(), cards: [fresh])), L("setup.read"))
+        reporter.equal("缓存不等于本轮接入成功", QuotaSetupWindow.quotaStatus(for: provider, in: .init(updatedAt: Date(), cards: [historic])), L("setup.reused"))
+        reporter.equal("无记录表示尚未验证", QuotaSetupWindow.quotaStatus(for: provider, in: nil), L("setup.unverified"))
 
         let guide = QuotaOnboarding(appearance: .system)
         func guideButtons() -> [NSButton] {
@@ -5455,7 +5481,7 @@ enum SelfTest {
                                                        hasAntigravity: true, failure: .permission)
         reporter.equal("首屏是检测步骤", guide.step, .discover)
         reporter.check("首屏控件不超出窗口", guideFits())
-        reporter.check("首屏可检测或跳过", ["检测本机来源", "暂时跳过"].allSatisfy { title in
+        reporter.check("首屏可检测或跳过", [L("onboarding.detect"), L("onboarding.skip")].allSatisfy { title in
             guideButtons().contains { $0.title == title }
         })
         guide.receive(permissionPending, trusted: false)
@@ -5463,28 +5489,28 @@ enum SelfTest {
         reporter.equal("结果要求正确的系统授权", permissionPending.next(trusted: false), .permission)
         reporter.check("授权分支控件不超出窗口", guideFits())
         reporter.check("没有条目时可打开系统设置及复制当前路径",
-                       ["打开系统设置", "复制当前 App 路径", "请求辅助功能授权…"].allSatisfy { title in
+                       [L("onboarding.openSettings"), L("onboarding.copyPath"), L("onboarding.request")].allSatisfy { title in
                            guideButtons().contains { $0.title == title }
                        })
         guide.update(checking: false, trusted: true)
-        reporter.check("授权后下一步是打开模型页并重新检测", ["打开 Antigravity", "重新检测"].allSatisfy { title in
+        reporter.check("授权后下一步是打开模型页并重新检测", [L("common.openAntigravity"), L("onboarding.retry")].allSatisfy { title in
             guideButtons().contains { $0.title == title }
         })
         var desktopRetries = 0
         guide.onReadDesktop = { desktopRetries += 1 }
-        guideButtons().first { $0.title == "重新检测" }?.performClick(nil)
+        guideButtons().first { $0.title == L("onboarding.retry") }?.performClick(nil)
         reporter.equal("授权后重试原桌面来源，不绕回 CLI", desktopRetries, 1)
         var unreadableDesktop = permissionPending
         unreadableDesktop.failure = .ambiguous
         guide.receive(unreadableDesktop, trusted: true)
-        guideButtons().first { $0.title == "重新检测" }?.performClick(nil)
+        guideButtons().first { $0.title == L("onboarding.retry") }?.performClick(nil)
         reporter.equal("桌面版式未识别时也重试原来源", desktopRetries, 2)
         let cliFailed = QuotaOnboardingReport(codex: true, claude: true, hasAntigravity: true, failure: .cliUnavailable)
         reporter.equal("CLI 失败不冒充辅助功能未授权", cliFailed.next(trusted: false), .checkAgain)
-        guideButtons().first { $0.title == "继续" }?.performClick(nil)
+        guideButtons().first { $0.title == L("common.continue") }?.performClick(nil)
         reporter.equal("可继续使用，不强制全部接入", guide.step, .finish)
         reporter.check("完成页控件不超出窗口", guideFits())
-        reporter.check("最后一步可打开菜单栏额度", guideButtons().contains { $0.title == "查看额度" })
+        reporter.check("最后一步可打开菜单栏额度", guideButtons().contains { $0.title == L("onboarding.showQuota") })
     }
 
     private static func testLocalQuota(_ reporter: TestReporter) {
