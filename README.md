@@ -6,6 +6,10 @@ TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的
 
 ## 应用截图
 
+**菜单栏额度弹窗**
+
+<img src="docs/screenshots/quota-popover.png" width="406" alt="点击菜单栏图标后展开的额度弹窗，显示 Claude、Codex 和 Antigravity 等来源">
+
 <table>
   <tr><th>每日用量趋势</th><th>侧边浮条</th></tr>
   <tr>
