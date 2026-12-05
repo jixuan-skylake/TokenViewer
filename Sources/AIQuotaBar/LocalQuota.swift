@@ -181,10 +181,11 @@ enum LocalQuota {
 
     private static func progress(_ label: String, value: (remaining: Double, reset: Int),
                                  receivedAt: Int) -> QuotaProgress {
-        let reset = Formatters.date(Date(timeIntervalSince1970: Double(value.reset)))
-        let receipt = Formatters.clock(Date(timeIntervalSince1970: Double(receivedAt)))
+        let reset = Date(timeIntervalSince1970: Double(value.reset))
+        let receipt = Date(timeIntervalSince1970: Double(receivedAt))
         return QuotaProgress(label: label, percent: value.remaining, valueText: "\(Formatters.percentCompact(value.remaining))%",
-                             detail: "\(reset) 重置 · \(receipt) 接收")
+                             detail: "\(Formatters.date(reset)) 重置 · \(Formatters.clock(receipt)) 接收",
+                             displayResetAt: reset, displayReceivedAt: receipt)
     }
 
     static func readClaude(metric: ClaudeStatusMetric) -> QuotaCard? {

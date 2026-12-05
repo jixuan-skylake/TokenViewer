@@ -65,7 +65,7 @@ final class QuotaPopover: NSObject {
 
     init(refresh: @escaping () -> Void, settings: @escaping () -> Void,
          toggleRail: @escaping () -> Void, orderDefaults: UserDefaults = .standard) {
-        railToggle = QuotaSurfaceButton("切换贴边浮条", icon: "sidebar.right", action: toggleRail)
+        railToggle = QuotaSurfaceButton(L("rail.toggle"), icon: "sidebar.right", action: toggleRail)
         self.orderDefaults = orderDefaults
         super.init()
         let controller = NSViewController()
@@ -94,8 +94,8 @@ final class QuotaPopover: NSObject {
         title.frame = NSRect(x: 21, y: 16, width: 180, height: 24)
         content.addSubview(title)
         let header = [
-            QuotaSurfaceButton("立即刷新", icon: "arrow.clockwise", iconOnly: true, action: refresh),
-            QuotaSurfaceButton("设置", icon: "slider.horizontal.3", iconOnly: true, action: settings)
+            QuotaSurfaceButton(L("common.refresh"), icon: "arrow.clockwise", iconOnly: true, action: refresh),
+            QuotaSurfaceButton(L("common.settings"), icon: "slider.horizontal.3", iconOnly: true, action: settings)
         ]
         for (index, button) in header.enumerated() {
             button.isBordered = false
@@ -106,12 +106,12 @@ final class QuotaPopover: NSObject {
         rule.boxType = .separator
         content.addSubview(rule)
         for (index, item) in PenQuotaView.Page.allCases.enumerated() {
-            let button = QuotaSurfaceButton(item.rawValue, icon: "") { [weak self] in self?.select(item) }
+            let button = QuotaSurfaceButton(item.title, icon: "") { [weak self] in self?.select(item) }
             button.isBordered = false
             button.imagePosition = .noImage
             button.font = .systemFont(ofSize: 13)
             button.alignment = .left
-            button.frame = NSRect(x: 19 + CGFloat(index) * 55, y: 48, width: 42, height: 29)
+            button.frame = NSRect(x: 19 + CGFloat(index) * 72, y: 48, width: 66, height: 29)
             tabButtons.append(button)
             content.addSubview(button)
         }
@@ -152,7 +152,7 @@ final class QuotaPopover: NSObject {
             }
         }
         updateTabs()
-        readingState.stringValue = "尚未读取"
+        readingState.stringValue = L("common.pending")
         updateDocument(offset: 0)
     }
 
@@ -201,10 +201,10 @@ final class QuotaPopover: NSObject {
 
     private func updateTabs() {
         guard let index = PenQuotaView.Page.allCases.firstIndex(of: page) else { return }
-        selection.frame = NSRect(x: 21 + CGFloat(index) * 55, y: 77, width: 25, height: 2)
+        selection.frame = NSRect(x: 21 + CGFloat(index) * 72, y: 77, width: 25, height: 2)
         for (i, button) in tabButtons.enumerated() {
             button.font = .systemFont(ofSize: 13, weight: i == index ? .semibold : .regular)
-            button.setAccessibilityValue(i == index ? "已选择" : "")
+            button.setAccessibilityValue(i == index ? L("popover.selected") : "")
             button.contentTintColor = i == index ? .labelColor : .secondaryLabelColor
         }
     }
@@ -224,11 +224,11 @@ final class QuotaPopover: NSObject {
         savedStyle = style
         installedDesktopProviders = installed
         applyAppearance(appearance, system: NSApplication.shared.effectiveAppearance)
-        let railTitle = railEnabled ? "隐藏浮条" : "显示浮条"
+        let railTitle = railEnabled ? L("rail.hide") : L("rail.show")
         railToggle.title = railTitle
         railToggle.setAccessibilityLabel(railTitle)
         railToggle.toolTip = railTitle
-        readingState.stringValue = refreshing ? "正在刷新" : (snapshot == nil ? "尚未读取" : "")
+        readingState.stringValue = refreshing ? L("common.refreshing") : (snapshot == nil ? L("common.pending") : "")
         readingState.toolTip = cadence
         let extra = page == .quotas ? PenQuotaView.additionalQuotaHeight(snapshot) : 0
         let height = min(PenQuotaView.contentHeight + extra + 134, max(155, maximumHeight))
@@ -285,6 +285,8 @@ final class QuotaPopover: NSObject {
         update()
         check(document() is PenQuotaView, "default quota artboard")
         let titles = Set(QuotaProvider.allCases.map(\.title))
+        check(surface.tabButtons.allSatisfy { $0.fittingSize.width <= $0.frame.width },
+              "localized tab titles fit their fixed frames")
         for featured in QuotaProvider.allCases {
             // Reverse the remaining rows to distinguish preference order from
             // a renderer that only swaps the featured slot.
@@ -294,8 +296,8 @@ final class QuotaPopover: NSObject {
             update()
             check(summary().filter(titles.contains) == order.map(\.title), "nil-snapshot ranking: \(featured.title)")
             let status = summary().dropFirst(2).first
-            let expected = featured == .kimi ? "已安装 · 未接入" : featured == .kimiCode ? "未连接" :
-                (featured == .claude || featured == .codex ? "未读取" : "未检测到")
+            let expected = featured == .kimi ? L("setup.installed") : featured == .kimiCode ? L("common.disconnected") :
+                (featured == .claude || featured == .codex ? L("common.notRead") : L("common.notDetected"))
             check(status == expected && !summary().contains { $0.hasSuffix("%") },
                   "nil-snapshot availability: \(featured.title)")
         }
@@ -306,13 +308,13 @@ final class QuotaPopover: NSObject {
                         QuotaProgress(label: CodexStatusMetric.weekly.label, percent: 0, valueText: "0%", detail: nil)
                       ])
         ]))
-        check(summary().prefix(5) == ["额度", "Codex", "订阅额度", "每周", "0%"], "zero is a real featured value")
+        check(summary().prefix(5) == [L("common.quota"), "Codex", L("common.subscription"), L("common.weekly"), "0%"], "zero is a real featured value")
         update(Snapshot(updatedAt: Date(), cards: [
             QuotaCard(provider: QuotaRailProvider.codex.key, headline: "", details: [], status: .ok,
                       remainingUSD: nil, statusBarHint: nil, quotaSourceLabel: LocalQuota.codexLabel, codexCreditsBalance: 14779)
         ]))
-        check(summary().prefix(5) == ["额度", "Codex", LocalQuota.codexLabel, "每周", "未读取"] &&
-              summary().contains { $0.hasPrefix("额外额度 ") && $0.hasSuffix(" Credits") },
+        check(summary().prefix(5) == [L("common.quota"), "Codex", L("source.codex"), L("common.weekly"), L("common.notRead")] &&
+              summary().contains { $0 == L("popover.creditsValue", "14,779 Credits") },
               "credit-only card keeps its source and labels only weekly as unread")
         for page in [PenQuotaView.Page.usage, .billing] {
             surface.select(page)
@@ -411,14 +413,14 @@ extension QuotaPopover {
         QuotaProviderOrder.reset(in: defaults)
         update([])
         check(surface.scroll.documentView is PenQuotaView, "default artboard without readings")
-        check(summary().suffix(3) == ["Kimi Code", "滚动额度 · 官方 CLI", "未连接"], "default artboard: Kimi Code not connected")
-        check(!summary().contains("Kimi Work 未连接"), "Kimi Code is never labelled Kimi Work")
+        check(summary().suffix(3) == ["Kimi Code", L("popover.officialRolling"), L("common.disconnected")], "default artboard: Kimi Code not connected")
+        check(!summary().contains("Kimi Work \(L("common.disconnected"))"), "Kimi Code is never labelled Kimi Work")
         update([kimi, wallet])
         let pen = summary()
-        check(pen.suffix(3) == ["Kimi Code", "5 小时 · \(KimiCodeQuota.sourceLabel)", "70%"], "default artboard: Kimi Code reading")
-        check(pen.contains("充值 ¥12.34") && pen.contains("充值 US$0") && pen.contains("赠送 ¥1"),
+        check(pen.suffix(3) == ["Kimi Code", "\(L("metric.fiveNumeric")) · \(L("source.kimi"))", "70%"], "default artboard: Kimi Code reading")
+        check(pen.contains(L("wallet.recharge", "¥12.34")) && pen.contains(L("wallet.recharge", "US$0")) && pen.contains(L("wallet.bonus", "¥1")),
               "default artboard: exact separate wallets")
-        check(pen.contains("实验") && !pen.contains { $0.contains("¥") && $0.hasSuffix("%") }, "wallet is experimental, no percentage")
+        check(pen.contains(L("common.experimental")) && !pen.contains { $0.contains("¥") && $0.hasSuffix("%") }, "wallet is experimental, no percentage")
         // Bonus-only wallet in the default artboard, without reordering.
         let bonusOnly = DSHWalletQuota.card(DSHWalletReceipt(status: .ready, observedAt: Date().addingTimeInterval(-180),
                                                             recharge: [], bonus: [DSHWalletBucket(currency: .USD, balance: 2)]))
@@ -426,20 +428,20 @@ extension QuotaPopover {
         if let view = surface.scroll.documentView as? PenQuotaView,
            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: bitmap)
-            check(view.drawnText.contains("无充值钱包") && view.drawnText.contains("赠送 US$2"),
+            check(view.drawnText.contains(L("wallet.noRecharge")) && view.drawnText.contains(L("wallet.bonus", "US$2")),
                   "default artboard draws a bonus-only wallet exactly")
-            check(view.drawnText.contains { $0.hasPrefix("实验 · DSH 扩展 · 历史值 · ") && $0.hasSuffix("（3 分钟前）") },
+            check(view.drawnText.contains { $0.contains(L("wallet.historical")) && $0.contains(L("wallet.age", "3")) },
                   "default artboard shows source and age")
             check(!view.drawnText.contains { $0.contains("US$") && $0.contains("%") }, "no wallet denominator")
         } else {
             check(false, "default artboard renders offscreen")
         }
-        check(summary().contains("赠送 US$2"), "bonus-only wallet is accessible")
+        check(summary().contains(L("wallet.bonus", "US$2")), "bonus-only wallet is accessible")
         update([wallet])
         if let view = surface.scroll.documentView as? PenQuotaView,
            let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
             view.cacheDisplay(in: view.bounds, to: bitmap)
-            check(view.drawnText.contains("¥12.34 · US$0") && view.drawnText.contains("赠送 ¥1"),
+            check(view.drawnText.contains("¥12.34 · US$0") && view.drawnText.contains(L("wallet.bonus", "¥1")),
                   "default artboard draws recharge and bonus together")
         }
         defaults.set("本月 Code", forKey: KimiCodeQuota.railMetricKey)
@@ -447,25 +449,25 @@ extension QuotaPopover {
         check(summary().suffix(1) == ["0%"], "default artboard follows the selected Kimi period, zero is real")
         defaults.removeObject(forKey: KimiCodeQuota.railMetricKey)
         update([kimiFailure])
-        check(summary().suffix(3) == ["Kimi Code", "滚动额度 · 不可用", KimiCodeFailure.authorization.summary],
+        check(summary().suffix(3) == ["Kimi Code", L("common.rollingUnavailable"), L("kimiError.authorization")],
               "default artboard: failure is unavailable, not 0%")
 
         defaults.set(["kimiCode", "deepSeek"], forKey: QuotaProviderOrder.preferenceKey)
         update([kimi, wallet])
         let ranked = summary()
         check(!(surface.scroll.documentView is PenQuotaView), "custom ranking view")
-        check(Array(ranked.prefix(3)) == ["额度", "Kimi Code", KimiCodeQuota.sourceLabel] && ranked.contains("5 小时") &&
+        check(Array(ranked.prefix(3)) == [L("common.quota"), "Kimi Code", L("source.kimi")] && ranked.contains(L("metric.fiveNumeric")) &&
               ranked.contains("70%"), "ranked: featured Kimi Code windows")
-        check(ranked.contains("DeepSeek Harness") && ranked.contains("¥12.34 · US$0") && ranked.contains("赠送 ¥1"),
+        check(ranked.contains("DeepSeek Harness") && ranked.contains("¥12.34 · US$0") && ranked.contains(L("wallet.bonus", "¥1")),
               "ranked: compact exact recharge and bonus wallets")
         update([kimiFailure])
-        check(Array(summary().prefix(3)) == ["额度", "Kimi Code", KimiCodeFailure.authorization.summary], "ranked: Kimi failure")
+        check(Array(summary().prefix(3)) == [L("common.quota"), "Kimi Code", L("kimiError.authorization")], "ranked: Kimi failure")
         defaults.set(["deepSeek", "kimiCode"], forKey: QuotaProviderOrder.preferenceKey)
         update([wallet])
         let featured = summary()
-        check(featured.contains("充值 ¥12.34") && featured.contains("赠送 ¥1") && featured.contains { $0.hasPrefix("实验 · DSH 扩展") },
+        check(featured.contains(L("wallet.recharge", "¥12.34")) && featured.contains(L("wallet.bonus", "¥1")) && featured.contains { $0.contains(L("wallet.historical")) },
               "ranked: featured DSH wallet lines")
-        check(featured.contains("Kimi Code") && featured.contains("未连接"), "ranked: unconnected Kimi Code row")
+        check(featured.contains("Kimi Code") && featured.contains(L("common.disconnected")), "ranked: unconnected Kimi Code row")
         QuotaProviderOrder.reset(in: defaults)
         return failures
     }
@@ -512,10 +514,10 @@ private final class RankedQuotaView: NSView {
         }
         var metricSlots: [(title: String, label: String)] {
             switch provider {
-            case .claude: return [("当前会话", ClaudeStatusMetric.currentSession.label),
-                                  ("本周", ClaudeStatusMetric.allModels.label)]
-            case .codex: return [("每周", CodexStatusMetric.weekly.label)]
-            case .kimiCode: return kimiWindows.prefix(2).map { ($0.label, $0.label) }
+            case .claude: return [(L("common.currentSession"), ClaudeStatusMetric.currentSession.label),
+                                  (L("common.thisWeek"), ClaudeStatusMetric.allModels.label)]
+            case .codex: return [(L("common.weekly"), CodexStatusMetric.weekly.label)]
+            case .kimiCode: return kimiWindows.prefix(2).map { (QuotaDisplay.metric($0.label), $0.label) }
             default: return []
             }
         }
@@ -524,34 +526,34 @@ private final class RankedQuotaView: NSView {
         }
         var status: String {
             if provider == .kimiCode {
-                guard let card else { return "未连接" }
-                return card.progress.isEmpty ? card.headline : (card.quotaSourceLabel ?? KimiCodeQuota.sourceLabel)
+                guard let card else { return L("common.disconnected") }
+                return card.progress.isEmpty ? QuotaDisplay.headline(card) : (QuotaDisplay.source(card) ?? L("source.kimi"))
             }
-            if let desktop { return card?.headline ?? desktop.availability(in: installed) }
+            if let desktop { return card.map(QuotaDisplay.headline) ?? desktop.availability(in: installed) }
             let hasCredits = provider == .codex && card?.codexCreditsBalance != nil
-            guard hasCredits || metricSlots.contains(where: { metric($0.label) != nil }) else { return "未读取" }
-            return card?.quotaSourceLabel ?? (card?.note != nil ? "上次成功值" : "订阅额度")
+            guard hasCredits || metricSlots.contains(where: { metric($0.label) != nil }) else { return L("common.notRead") }
+            return card.flatMap(QuotaDisplay.source) ?? (card?.note != nil ? L("common.previousValue") : L("common.subscription"))
         }
         var compactValue: String {
             if provider == .kimiCode {
                 return kimiWindows.first.map { "\(Formatters.percentCompact($0.clampedPercent))%" } ?? status
             }
-            if provider == .deepSeek, let card { return DSHWalletQuota.compactValue(card) }
+            if provider == .deepSeek, let card { return QuotaDisplay.walletValue(card) }
             if desktop != nil { return status }
             if card?.codexCreditsTakeover != nil, let credits = card?.codexCreditsText { return credits }
             return metricSlots.last.flatMap { metric($0.label) }.map { "\(Formatters.percentCompact($0.clampedPercent))%" }
-                ?? "未读取"
+                ?? L("common.notRead")
         }
         var subtitle: String {
-            if card?.codexCreditsTakeover != nil { return "周额度已用尽 · 额外额度" }
+            if card?.codexCreditsTakeover != nil { return L("common.exhaustedCredits") }
             switch provider {
-            case .antigravity: return card == nil ? "模型额度" : "五小时 / 每周 · \(status)"
-            case .kimi: return "会员共享额度"
-            case .deepSeek: return card == nil ? "账户余额" : "实验 · DSH 扩展 · \(status)"
+            case .antigravity: return card == nil ? L("common.modelQuota") : L("popover.antigravityStatus", status)
+            case .kimi: return L("common.sharedAllowance")
+            case .deepSeek: return card == nil ? L("common.wallet") : L("dsh.badge", status)
             case .kimiCode:
-                guard let window = kimiWindows.first else { return card == nil ? "滚动额度" : "滚动额度 · 不可用" }
-                return "\(window.label) · \(status)"
-            default: return "每周 · \(compactValue == "未读取" ? "未读取" : status)"
+                guard let window = kimiWindows.first else { return card == nil ? L("common.rollingQuota") : L("common.rollingUnavailable") }
+                return "\(QuotaDisplay.metric(window.label)) · \(status)"
+            default: return L("popover.weeklySource", metricSlots.last.flatMap { metric($0.label) } == nil ? L("common.notRead") : status)
             }
         }
     }
@@ -570,12 +572,12 @@ private final class RankedQuotaView: NSView {
         if first.desktop != nil {
             addText(first.subtitle, x: 20, y: 52, width: 340, size: 11, color: .secondaryLabelColor)
             if first.provider == .antigravity, let card = first.card {
-                for (index, group) in AntigravityQuota.summaries(card).enumerated() {
+                for (index, group) in QuotaDisplay.antigravitySummaries(card).enumerated() {
                     addText(group, x: 20, y: 75 + CGFloat(index) * 17, width: 340, size: 14, weight: .semibold)
                 }
             } else if first.provider == .deepSeek, let card = first.card, !DSHWalletQuota.walletLines(card).isEmpty {
                 // Exact per-currency amounts; recharge and bonus stay separate.
-                for (index, line) in DSHWalletQuota.walletLines(card).prefix(4).enumerated() {
+                for (index, line) in QuotaDisplay.walletLines(card).prefix(4).enumerated() {
                     addText(line, x: 20, y: 72 + CGFloat(index) * 16, width: 340, size: 13, weight: .semibold, mono: true)
                 }
             } else {
@@ -584,20 +586,20 @@ private final class RankedQuotaView: NSView {
         } else {
             addText(first.status, x: 235, y: 19, width: 125, size: 10, color: .secondaryLabelColor, align: .right)
         }
-        var summary = ["额度", featured.title, first.status]
+        var summary = [L("common.quota"), featured.title, first.status]
         if first.desktop != nil { summary.append(first.subtitle) }
         if first.provider == .antigravity, let card = first.card {
-            summary += card.progress.map { "\($0.label) \($0.valueText)" }
+            summary += card.progress.map { "\(QuotaDisplay.metric($0.label)) \(Formatters.percentCompact($0.clampedPercent))%" }
         }
-        if first.provider == .deepSeek { summary += DSHWalletQuota.walletLines(first.card) }
+        if first.provider == .deepSeek, let card = first.card { summary += QuotaDisplay.walletLines(card) }
         for (index, slot) in first.metricSlots.enumerated() {
             let x: CGFloat = 20 + CGFloat(index) * 176
             let reading = first.metric(slot.label)
             if first.card?.codexCreditsTakeover != nil, let credits = first.card?.codexCreditsText {
-                addText("额外额度", x: x, y: 46, width: 157, size: 10, color: .secondaryLabelColor)
+                addText(L("common.credits"), x: x, y: 46, width: 157, size: 10, color: .secondaryLabelColor)
                 addText(credits, x: x, y: 57, width: 340, size: 18, weight: .semibold, mono: true)
-                addText("周额度已用尽", x: x, y: 107, width: 157, size: 10, color: .secondaryLabelColor)
-                summary += ["周额度已用尽", "额外额度", credits]
+                addText(L("common.exhausted"), x: x, y: 107, width: 157, size: 10, color: .secondaryLabelColor)
+                summary += [L("common.exhausted"), L("common.credits"), credits]
                 continue
             }
             let value = reading.map { "\(Formatters.percentCompact($0.clampedPercent))%" }
@@ -613,17 +615,17 @@ private final class RankedQuotaView: NSView {
                 track.accent = first.web?.accent ?? (first.provider == .kimiCode ? QuotaRailProvider.kimiCode.accent : .labelColor)
                 addSubview(track)
             }
-            addText(reading?.detail ?? (reading == nil ? "未读取" : ""), x: x, y: 107, width: 157,
+            addText(reading.flatMap { QuotaDisplay.detail($0) } ?? (reading == nil ? L("common.notRead") : ""), x: x, y: 107, width: 157,
                     size: 10, color: .secondaryLabelColor)
-            summary += [slot.title, value ?? "未读取"]
+            summary += [slot.title, value ?? L("common.notRead")]
         }
         func addCredits(_ value: String, at y: CGFloat) {
-            addText("额外额度", x: 44, y: y, width: 100, size: 10, color: .secondaryLabelColor)
+            addText(L("common.credits"), x: 44, y: y, width: 100, size: 10, color: .secondaryLabelColor)
             addText(value, x: 151, y: y, width: 209, size: 11, weight: .medium, align: .right, mono: true)
         }
         if let credits = first.card?.codexSupplementalCreditsText {
             addCredits(credits, at: 128)
-            summary.append("额外额度 " + credits)
+            summary.append(L("popover.creditsValue", credits))
         }
         var offset = featured == .antigravity ? growth - creditsGrowth : (featured == .codex ? creditsGrowth : 0)
         let separator = NSBox(frame: NSRect(x: 20, y: 135 + offset, width: 340, height: 1))
@@ -634,7 +636,7 @@ private final class RankedQuotaView: NSView {
             let y = CGFloat(151 + index * 45) + offset
             addIcon(item, y: y + 2)
             addText(provider.title, x: 44, y: y, width: 192, size: 13, weight: .semibold)
-            let bonus = provider == .deepSeek ? DSHWalletQuota.bonusValue(item.card) : nil
+            let bonus = provider == .deepSeek ? QuotaDisplay.walletBonus(item.card) : nil
             addText(item.subtitle, x: 44, y: y + 16, width: bonus == nil ? 192 : 150, size: 10, color: .secondaryLabelColor)
             if let bonus {
                 addText(bonus, x: 198, y: y + 19, width: 162, size: 10, weight: .medium, align: .right, mono: true)
@@ -642,12 +644,12 @@ private final class RankedQuotaView: NSView {
             }
             let value = item.compactValue
             if provider == .antigravity, let card = item.card {
-                for (row, group) in AntigravityQuota.summaries(card).enumerated() {
+                for (row, group) in QuotaDisplay.antigravitySummaries(card).enumerated() {
                     addText(group, x: 201, y: y + CGFloat(row) * 16, width: 159, size: 10,
                             weight: .medium, align: .right, mono: true)
                 }
                 offset += growth - creditsGrowth
-                summary += card.progress.map { "\($0.label) \($0.valueText)" }
+                summary += card.progress.map { "\(QuotaDisplay.metric($0.label)) \(Formatters.percentCompact($0.clampedPercent))%" }
             } else {
                 let promoted = item.card?.codexCreditsTakeover != nil
                 let numeric = promoted || value.hasSuffix("%")
@@ -660,7 +662,7 @@ private final class RankedQuotaView: NSView {
             summary += [provider.title, item.subtitle, value]
             if let credits = item.card?.codexSupplementalCreditsText {
                 addCredits(credits, at: y + 32)
-                summary.append("额外额度 " + credits)
+                summary.append(L("popover.creditsValue", credits))
                 offset += creditsGrowth
             }
         }
@@ -725,10 +727,10 @@ struct QuotaRailPlacement {
 
         var title: String {
             switch self {
-            case .top: return "贴在上方"
-            case .bottom: return "贴在下方"
-            case .left: return "贴在左侧"
-            case .right: return "贴在右侧"
+            case .top: return L("rail.top")
+            case .bottom: return L("rail.bottom")
+            case .left: return L("rail.left")
+            case .right: return L("rail.right")
             }
         }
     }
@@ -741,7 +743,7 @@ struct QuotaRailPlacement {
     var freeOrigin: CGPoint? = nil
     enum FreeOrientation: String, CaseIterable {
         case horizontal, vertical
-        var title: String { self == .horizontal ? "横置" : "竖置" }
+        var title: String { self == .horizontal ? L("rail.horizontal") : L("rail.vertical") }
         var inferredValue: String { "last:" + rawValue }
 
         static func restored(_ raw: String?) -> Self {
@@ -1469,9 +1471,9 @@ final class QuotaRail: NSObject {
             let text = reading?.text ?? "—"
             label.stringValue = text
             label.textColor = previous ? .secondaryLabelColor : .labelColor
-            let spoken = reading?.exactCredits ?? reading?.text ?? "未读取"
-            label.toolTip = reading?.exactCredits.map { "周额度已用尽 · \($0)" }
-            label.setAccessibilityLabel("\(name) 额度：\(previous ? "上次成功值，" : "")\(spoken)")
+            let spoken = reading?.exactCredits ?? reading?.text ?? L("common.notRead")
+            label.toolTip = reading?.exactCredits.map { L("rail.exhaustedValue", $0) }
+            label.setAccessibilityLabel(L("rail.accessibility", name, previous ? L("rail.previousReading", spoken) : spoken))
             track.fraction = reading?.fraction
             track.ringWeight = ringWeight
         }
@@ -1770,13 +1772,13 @@ final class QuotaRail: NSObject {
         }
         menu.addItem(.separator())
         for provider in QuotaRailProvider.allCases {
-            let item = NSMenuItem(title: "\(provider.name) 额度明细", action: #selector(openDetailsFromMenu(_:)), keyEquivalent: "")
+            let item = NSMenuItem(title: L("rail.details", provider.name), action: #selector(openDetailsFromMenu(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = provider.name
             menu.addItem(item)
         }
         menu.addItem(.separator())
-        let hide = NSMenuItem(title: "隐藏浮条", action: #selector(hideFromMenu(_:)), keyEquivalent: "")
+        let hide = NSMenuItem(title: L("rail.hide"), action: #selector(hideFromMenu(_:)), keyEquivalent: "")
         hide.target = self
         menu.addItem(hide)
         face.menu = menu
@@ -1911,7 +1913,7 @@ enum QuotaSurfaceSmoke {
             let width = abs(root.bounds.width - QuotaPopover.width) <= 1
             let dashboard = scroll.documentView is PenQuotaView
             let showsContent = scroll.bounds.height > 100 && scroll.documentVisibleRect.height > 100
-            let showsPending = root.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == "尚未读取" }
+            let showsPending = root.subviews.compactMap { $0 as? NSTextField }.contains { $0.stringValue == L("common.pending") }
             print("surface-smoke cold-first-open width=\(width) dashboard=\(dashboard) visible=\(showsContent) pending=\(showsPending)")
             return cold.popover.isShown && width && dashboard && showsContent && showsPending
         }
@@ -1987,11 +1989,11 @@ enum QuotaSurfaceSmoke {
             let content: Bool
             switch provider {
             case .claude: content = labels.contains("91%")
-            case .codex: content = labels.contains("周额度已用尽 · 测试重置") && labels.contains("额外额度")
+            case .codex: content = labels.contains(L("common.exhausted") + " · 测试重置") && labels.contains(L("common.credits"))
                 && labels.filter { $0.hasSuffix(" Credits") }.count == 1 && !labels.contains("0%")
                 && !(rail.detail?.popover.contentViewController?.view.subviews.contains { $0 is QuotaRailTrack } ?? true)
-            case .antigravity: content = labels.contains("74%") && labels.contains("Gemini 4 Argon · 每周") && labels.contains("0%")
-            case .kimiCode: content = labels.contains("5 小时") && labels.contains("70%")
+            case .antigravity: content = labels.contains("74%") && labels.contains(QuotaDisplay.metric("Gemini 4 Argon · 每周")) && labels.contains("0%")
+            case .kimiCode: content = labels.contains(L("metric.fiveNumeric")) && labels.contains("70%")
             }
             print("surface-smoke click=\(provider.name) detail=\(shown) correctContent=\(content)")
             return shown && content

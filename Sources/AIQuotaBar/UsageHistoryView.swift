@@ -211,7 +211,7 @@ final class UsageHistoryView: NSView {
         init(amount: UsageHistoryPresentation.AgentAmount, spokenAmount: String, color: NSColor) {
             name = NSTextField(labelWithString: amount.agent.label)
             let missing = amount.status == .unavailable ? amount.status.text : UsageHistoryView.t("history.amount.notRead", "未读到")
-            value = NSTextField(labelWithString: amount.tokens.map { $0.formatted() } ?? missing)
+            value = NSTextField(labelWithString: amount.tokens.map { $0.formatted(.number.locale(AppLocalization.current.locale)) } ?? missing)
             coverage = NSTextField(labelWithString: amount.tokens != nil && amount.status == .partial
                                    ? UsageHistoryView.t("history.amount.partial", "部分") : "")
             self.color = color

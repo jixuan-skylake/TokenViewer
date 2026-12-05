@@ -164,7 +164,8 @@ enum AntigravityCLIQuota {
                 let percent = fraction * 100
                 metrics.append(QuotaProgress(label: label, percent: percent,
                                              valueText: "\(Formatters.percentCompact(percent))%",
-                                             detail: reset.map { "重置 \(Formatters.date($0))" }))
+                                             detail: reset.map { "重置 \(Formatters.date($0))" },
+                                             displayResetAt: reset))
             }
         }
         guard !metrics.isEmpty else { return nil }

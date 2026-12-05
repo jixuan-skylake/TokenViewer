@@ -1258,7 +1258,8 @@ extension KimiCodeQuota {
             let progress = reading.windows.map { window in
                 QuotaProgress(label: window.kind.title, percent: window.remainingPercent,
                               valueText: "\(Formatters.percentCompact(window.remainingPercent))%",
-                              detail: window.resetAt.map { "重置 \(Formatters.date($0))" })
+                              detail: window.resetAt.map { "重置 \(Formatters.date($0))" },
+                              displayResetAt: window.resetAt)
             }
             return QuotaCard(provider: cardKey, headline: "读取于 \(Formatters.clock(reading.observedAt))",
                              details: progress.map { "\($0.label)：剩余 \($0.valueText)" }, status: .ok,
@@ -1267,7 +1268,8 @@ extension KimiCodeQuota {
         }
         guard let failure, failure != .notConfigured else { return nil }
         return QuotaCard(provider: cardKey, headline: failure.summary, details: [failure.summary], status: .warning,
-                         remainingUSD: nil, statusBarHint: nil, progress: [], quotaSourceLabel: sourceLabel)
+                         remainingUSD: nil, statusBarHint: nil, progress: [], quotaSourceLabel: sourceLabel,
+                         displayKimiFailure: failure)
     }
 
     static func loadSelection(from defaults: UserDefaults = .standard) -> KimiCodeSelection? {

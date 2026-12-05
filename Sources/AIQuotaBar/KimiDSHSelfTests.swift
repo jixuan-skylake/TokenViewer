@@ -1012,10 +1012,10 @@ extension KimiDSHSelfTests {
         settings.selectTab(KimiDSHSourcePane.tabTitle)
         reporter.equal("设置中有 Kimi Code / DSH 页", settings.selectedTab, KimiDSHSourcePane.tabTitle)
         reporter.check("未连接时只能连接", pane.connect?.isEnabled == true && pane.read?.isEnabled == false &&
-                       pane.disconnect?.isEnabled == false && pane.connect?.title == "查找 CLI")
+                       pane.disconnect?.isEnabled == false && pane.connect?.title == L("setup.findCLI"))
         reporter.check("没有符合条件的桌面版时，预览开关关闭且停用",
                        pane.dshToggle?.state == .off && pane.dshToggle?.isEnabled == false &&
-                       pane.dshToggle?.title == "手动读取（预览）")
+                       pane.dshToggle?.title == L("setup.preview"))
         pane.connect?.performClick(nil)
         pane.dshToggle?.performClick(nil)
         reporter.equal("查找按钮可用，停用的 DSH 开关不触发操作", calls, ["find"])
@@ -1039,7 +1039,7 @@ extension KimiDSHSelfTests {
         connected.kimiPaths = "Node：/opt/homebrew/bin/node\n入口：/x/dist/main.mjs"
         pane.update(connected)
         reporter.check("已连接时可读取、断开和重新选择", pane.read?.isEnabled == true && pane.disconnect?.isEnabled == true &&
-                       pane.connect?.title == "重新查找 CLI")
+                       pane.connect?.title == L("setup.findAgain"))
         connected.kimiBusy = true
         pane.update(connected)
         reporter.check("读取或校验中不能重复操作，但可以断开", pane.read?.isEnabled == false && pane.connect?.isEnabled == false &&

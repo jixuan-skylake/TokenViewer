@@ -9,8 +9,7 @@ private final class UsageTrendConsentButton: NSButton {
         super.init(frame: .zero)
         setButtonType(.switch)
         title = source.title
-        setAccessibilityLabel(String(format: UsageHistoryLabel.localized("history.agents.optInSource", "读取 %@ 本机 Token 用量"),
-                                     source.title))
+        setAccessibilityLabel(L("history.agents.optInSource", source.title))
         controlSize = .small
         state = enabled ? .on : .off
         target = self
@@ -25,7 +24,17 @@ private final class UsageTrendConsentButton: NSButton {
 /// This view renders only saved quota data; sources absent from the installed
 /// collector are explicitly marked as not connected rather than mocked.
 final class PenQuotaView: NSView {
-    enum Page: String, CaseIterable { case quotas = "额度", usage = "用量", billing = "账单" }
+    enum Page: String, CaseIterable {
+        case quotas = "额度", usage = "用量", billing = "账单"
+
+        var title: String {
+            switch self {
+            case .quotas: return L("common.quota")
+            case .usage: return L("common.usage")
+            case .billing: return L("common.billing")
+            }
+        }
+    }
     static let width: CGFloat = 380
     /// Kimi Code and the DSH wallet use fixed rows, so a reading never moves
     /// the surrounding layout.
@@ -54,7 +63,8 @@ final class PenQuotaView: NSView {
         let extra = page == .quotas ? Self.additionalQuotaHeight(snapshot) : 0
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: Self.contentHeight + extra))
         setAccessibilityElement(self.usageHistory == nil)
-        setAccessibilityLabel(accessibleSummary())
+        // The mounted history view provides its own accessibility elements.
+        if self.usageHistory == nil { setAccessibilityLabel(accessibleSummary()) }
         if let history = self.usageHistory {
             let enabled = sources.contains { usageTrend?.enabled.contains($0) == true }
             history.setEmptyState(sources.isEmpty ? .unsupported : (enabled ? .noRecords : .optInRequired))
@@ -109,11 +119,11 @@ final class PenQuotaView: NSView {
     }
     private var kimiValue: String {
         if let kimiWindow { return "\(Formatters.percentCompact(kimiWindow.clampedPercent))%" }
-        return kimiCode?.headline ?? "未连接"
+        return kimiCode.map(QuotaDisplay.headline) ?? L("common.disconnected")
     }
     private var kimiSubtitle: String {
-        if let kimiWindow { return "\(kimiWindow.label) · \(kimiCode?.quotaSourceLabel ?? KimiCodeQuota.sourceLabel)" }
-        return kimiCode == nil ? "滚动额度 · 官方 CLI" : "滚动额度 · 不可用"
+        if let kimiWindow { return "\(QuotaDisplay.metric(kimiWindow.label)) · \(kimiCode.flatMap(QuotaDisplay.source) ?? L("source.kimi"))" }
+        return kimiCode == nil ? L("popover.officialRolling") : L("common.rollingUnavailable")
     }
 
     static func additionalQuotaHeight(_ snapshot: Snapshot?) -> CGFloat {
@@ -129,16 +139,18 @@ final class PenQuotaView: NSView {
         switch page {
         case .quotas:
             let metrics = [claude, codex, antigravity].compactMap { $0 }.flatMap { entry in
-                [entry.provider, entry.headline] + entry.progress.map { "\($0.label) \($0.valueText)" }
-                    + (entry.codexCreditsText.map { ["额外额度 \($0)"] } ?? [])
+                [QuotaDisplay.provider(entry), QuotaDisplay.headline(entry)] + entry.progress.map {
+                    "\(QuotaDisplay.metric($0.label)) \(Formatters.percentCompact($0.clampedPercent))%"
+                }
+                    + (entry.codexCreditsText.map { [L("popover.creditsValue", $0)] } ?? [])
             }
             let clients = QuotaSetupWindow.DesktopProvider.allCases
                 .filter { ($0 != .antigravity || antigravity == nil) && ($0 != .deepSeek || wallet == nil) }
                 .map { "\($0.rawValue) \($0.availability(in: installed))" }
-            let walletSummary = wallet.map { ["DeepSeek Harness", "实验", $0.headline] + DSHWalletQuota.walletLines($0) } ?? []
-            return (["额度"] + metrics + clients + walletSummary + ["Kimi Code", kimiSubtitle, kimiValue]).joined(separator: "，")
-        case .usage: return (["本机用量"] + usage.map { "\($0.provider) \($0.headline)" }).joined(separator: "，")
-        case .billing: return "账单，未连接账单来源"
+            let walletSummary = wallet.map { ["DeepSeek Harness", L("common.experimental"), QuotaDisplay.headline($0)] + QuotaDisplay.walletLines($0) } ?? []
+            return ([L("common.quota")] + metrics + clients + walletSummary + ["Kimi Code", kimiSubtitle, kimiValue]).joined(separator: "，")
+        case .usage: return ([L("popover.localUsage")] + usage.map { "\(QuotaDisplay.provider($0)) \($0.headline)" }).joined(separator: "，")
+        case .billing: return L("popover.billingAX")
         }
     }
 
@@ -147,7 +159,7 @@ final class PenQuotaView: NSView {
         switch page {
         case .quotas: drawQuotas()
         case .usage: drawUsage()
-        case .billing: text("未连接账单来源", x: 20, y: 23, width: 340, size: 13, color: .secondaryLabelColor)
+        case .billing: text(L("popover.noBilling"), x: 20, y: 23, width: 340, size: 13, color: .secondaryLabelColor)
         }
     }
 
@@ -156,38 +168,38 @@ final class PenQuotaView: NSView {
         drawnText.removeAll()
         icon("asterisk", x: 20, y: 17, color: coral, bundleID: QuotaRailProvider.claude.bundleID)
         text("Claude", x: 43, y: 17, width: 110, size: 14, weight: .semibold)
-        let source = claude?.quotaSourceLabel ?? (claude?.note != nil ? "上次成功值" : "未读取")
+        let source = claude.flatMap(QuotaDisplay.source) ?? (claude?.note != nil ? L("common.previousValue") : L("common.notRead"))
         text(source, x: 214, y: 19, width: 139, size: 10, color: .secondaryLabelColor, align: .right)
-        hero("当前会话", metric: claude?.progress.first { $0.label == ClaudeStatusMetric.currentSession.label }, x: 20)
-        hero("本周", metric: claude?.progress.first { $0.label == ClaudeStatusMetric.allModels.label }, x: 196)
+        hero(L("common.currentSession"), metric: claude?.progress.first { $0.label == ClaudeStatusMetric.currentSession.label }, x: 20)
+        hero(L("common.thisWeek"), metric: claude?.progress.first { $0.label == ClaudeStatusMetric.allModels.label }, x: 196)
         rule(y: 135)
         let promoted = codex?.codexCreditsTakeover != nil
-        let subtitle = promoted ? "周额度已用尽 · 额外额度" : codex?.quotaSourceLabel.map { "每周 · \($0)" } ??
-            (codex?.note == nil ? "每周 · 未读取" : "每周 · 上次成功值")
-        row("Codex", subtitle: subtitle, value: snapshot?.codexDisplayHint(metric: .weekly) ?? "未读取",
+        let subtitle = promoted ? L("common.exhaustedCredits") : codex.flatMap(QuotaDisplay.source).map { L("popover.weeklySource", $0) } ??
+            (codex?.note == nil ? L("popover.weeklyNotRead") : L("popover.weeklyPrevious"))
+        row("Codex", subtitle: subtitle, value: snapshot?.codexDisplayHint(metric: .weekly) ?? L("common.notRead"),
             iconName: "terminal", y: 151, color: teal, bundleID: QuotaRailProvider.codex.bundleID, credits: promoted)
         let creditsOffset: CGFloat = codex?.codexSupplementalCreditsText == nil ? 0 : 20
         if let credits = codex?.codexSupplementalCreditsText {
-            text("额外额度", x: 44, y: 184, width: 100, size: 10, color: .secondaryLabelColor)
+            text(L("common.credits"), x: 44, y: 184, width: 100, size: 10, color: .secondaryLabelColor)
             text(credits, x: 151, y: 182, width: 209, size: 12, weight: .medium, align: .right, mono: true)
         }
         let gravityBundle = installed.contains(.antigravity) ? AntigravityQuota.bundleID : nil
         if let antigravity {
             icon("square.3.layers.3d", x: 20, y: 199 + creditsOffset, color: amber, bundleID: gravityBundle)
             text("Antigravity", x: 44, y: 197 + creditsOffset, width: 134, size: 13, weight: .semibold)
-            text(antigravity.headline, x: 44, y: 216 + creditsOffset, width: 136, size: 9, color: .secondaryLabelColor)
-            for (index, group) in AntigravityQuota.summaries(antigravity).enumerated() {
+            text(QuotaDisplay.headline(antigravity), x: 44, y: 216 + creditsOffset, width: 136, size: 9, color: .secondaryLabelColor)
+            for (index, group) in QuotaDisplay.antigravitySummaries(antigravity).enumerated() {
                 text(group,
                      x: 183, y: 196 + creditsOffset + CGFloat(index) * 17, width: 177, size: 11, color: amber,
                      align: .right, mono: true)
             }
         } else {
-            row("Antigravity", subtitle: "模型额度",
+            row("Antigravity", subtitle: L("common.modelQuota"),
                 value: QuotaSetupWindow.DesktopProvider.antigravity.availability(in: installed),
                 iconName: "square.3.layers.3d", y: 197 + creditsOffset, color: amber, bundleID: gravityBundle)
         }
         let extra = Self.additionalQuotaHeight(snapshot)
-        row("Kimi Work", subtitle: "会员共享额度", value: QuotaSetupWindow.DesktopProvider.kimi.availability(in: installed),
+        row("Kimi Work", subtitle: L("common.sharedAllowance"), value: QuotaSetupWindow.DesktopProvider.kimi.availability(in: installed),
             iconName: "moon", y: 243 + extra, color: .secondaryLabelColor,
             bundleID: installed.contains(.kimi) ? QuotaSetupWindow.DesktopProvider.kimi.bundleID : nil)
         rule(y: 287 + extra)
@@ -195,11 +207,11 @@ final class PenQuotaView: NSView {
         if let wallet {
             // Exact amounts only; no percentage or denominator for a wallet.
             // Recharge on the first line, bonus on the second, both exact.
-            row("DeepSeek Harness", subtitle: "实验 · DSH 扩展 · \(wallet.headline)", value: DSHWalletQuota.compactValue(wallet),
+            row("DeepSeek Harness", subtitle: L("dsh.badge", QuotaDisplay.headline(wallet)), value: QuotaDisplay.walletValue(wallet),
                 iconName: "wallet.bifold", y: 300 + extra, color: .labelColor, bundleID: walletBundle, emphasized: true,
-                secondary: DSHWalletQuota.bonusValue(wallet))
+                secondary: QuotaDisplay.walletBonus(wallet))
         } else {
-            row("DeepSeek Harness", subtitle: "账户余额",
+            row("DeepSeek Harness", subtitle: L("common.wallet"),
                 value: QuotaSetupWindow.DesktopProvider.deepSeek.availability(in: installed),
                 iconName: "wallet.bifold", y: 300 + extra, color: .secondaryLabelColor, bundleID: walletBundle)
         }
@@ -227,7 +239,7 @@ final class PenQuotaView: NSView {
             LinearQuotaMeter.draw(in: track, fraction: metric.map { $0.clampedPercent / 100 },
                                   vertical: false, style: style, color: coral)
         }
-        text(metric?.detail ?? (metric == nil ? "未读取" : ""), x: x, y: 107, width: 157,
+        text(metric.flatMap { QuotaDisplay.detail($0) } ?? (metric == nil ? L("common.notRead") : ""), x: x, y: 107, width: 157,
              size: 10, color: .secondaryLabelColor)
     }
 
@@ -253,13 +265,13 @@ final class PenQuotaView: NSView {
                  x: 20, y: 19, width: 340, size: 15, weight: .semibold)
             return
         }
-        text("本机 Token 用量", x: 20, y: 19, width: 340, size: 15, weight: .semibold)
+        text(L("popover.localToken"), x: 20, y: 19, width: 340, size: 15, weight: .semibold)
         if usage.isEmpty {
-            text("暂未读取本机记录", x: 20, y: 53, width: 340, size: 12, color: .secondaryLabelColor)
+            text(L("popover.noLocal"), x: 20, y: 53, width: 340, size: 12, color: .secondaryLabelColor)
         }
         for (index, entry) in usage.prefix(2).enumerated() {
             let y = CGFloat(52 + 108 * index)
-            text(entry.provider, x: 20, y: y, width: 340, size: 13, weight: .semibold)
+            text(QuotaDisplay.provider(entry), x: 20, y: y, width: 340, size: 13, weight: .semibold)
             text(entry.headline, x: 20, y: y + 23, width: 340, size: 14, mono: true)
             for (line, detail) in entry.details.prefix(2).enumerated() {
                 text(detail, x: 20, y: y + 47 + CGFloat(line * 16), width: 340, size: 11, color: .secondaryLabelColor)

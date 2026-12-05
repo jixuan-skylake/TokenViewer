@@ -91,7 +91,7 @@ struct UsageHistorySelection {
 
 enum UsageHistoryLabel {
     static func localized(_ key: String, _ fallback: String) -> String {
-        NSLocalizedString(key, bundle: .main, value: fallback, comment: "Token history")
+        AppLocalization.current.text(key, fallback: fallback)
     }
     static var unknownModel: String { localized("history.model.unknown", "未知模型") }
 }
@@ -280,7 +280,7 @@ struct UsageHistoryPresentation {
         guard let total = point.total else { return UsageHistoryLabel.localized("history.amount.notRead", "未读到") }
         let value = tokenText(total)
         return point.status == .partial
-            ? String(format: UsageHistoryLabel.localized("history.amount.observed", "已读 %@"), value)
+            ? L("history.amount.observed", value)
             : value
     }
 
@@ -293,13 +293,17 @@ struct UsageHistoryPresentation {
     }
 
     func tokenText(_ value: Int64?) -> String {
-        value.map { "\($0.formatted()) Tokens" } ?? UsageHistoryLabel.localized("history.amount.none", "无用量数值")
+        value.map { L("history.amount.header", number($0)) } ?? UsageHistoryLabel.localized("history.amount.none", "无用量数值")
+    }
+
+    func number(_ value: Int64) -> String {
+        value.formatted(.number.locale(AppLocalization.current.locale))
     }
 
     func agentAccessibilityValue(emptyState: UsageHistoryEmptyState) -> String {
         guard let point = selectedAgentDay else { return emptyState.text }
         return ([agentSummary(point)] + [agentStaleLabel(point)].compactMap { $0 } + point.agents.map {
-            "\($0.agent.label): \(tokenText($0.tokens)), \($0.status.text)"
+            L("history.agentLine", $0.agent.label, tokenText($0.tokens), $0.status.text)
         }).joined(separator: ", ")
     }
 
@@ -324,6 +328,7 @@ struct UsageHistoryPresentation {
 
     func dateLabel(_ date: Date, time: Bool = false) -> String {
         let formatter = DateFormatter()
+        formatter.locale = AppLocalization.current.locale
         formatter.calendar = calendar
         formatter.timeZone = calendar.timeZone
         formatter.setLocalizedDateFormatFromTemplate(time ? "MMM d jmm" : "MMM d EEE")
@@ -331,7 +336,7 @@ struct UsageHistoryPresentation {
     }
 
     func summary(_ point: Point) -> String {
-        let amount = point.total.map { "\($0.formatted()) tokens" } ?? UsageHistoryLabel.localized("history.amount.none", "无用量数值")
+        let amount = point.total.map { L("history.amount.tokens", number($0)) } ?? UsageHistoryLabel.localized("history.amount.none", "无用量数值")
         return [dateLabel(point.date), amount, point.status.text].joined(separator: "  |  ")
     }
 
@@ -342,6 +347,6 @@ struct UsageHistoryPresentation {
     var accessibilityValue: String {
         guard let point = selected else { return UsageHistoryLabel.localized("history.none", "暂无趋势数据") }
         return ([summary(point)] + [staleLabel(point)].compactMap { $0 }
-                + point.parts.map { "\(seriesTitle($0.series)): \($0.tokens.formatted()) tokens" }).joined(separator: ", ")
+                + point.parts.map { "\(seriesTitle($0.series)): \(L("history.amount.tokens", number($0.tokens)))" }).joined(separator: ", ")
     }
 }
