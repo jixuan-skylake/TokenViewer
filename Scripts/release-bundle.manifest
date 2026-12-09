@@ -4,6 +4,8 @@ D|Contents/Resources
 D|Contents/Resources/Extensions
 D|Contents/Resources/Extensions/DeepSeekHarnessQuota
 D|Contents/Resources/Scripts
+D|Contents/Resources/en.lproj
+D|Contents/Resources/zh-Hans.lproj
 D|Contents/_CodeSignature
 F|Contents/Info.plist
 F|Contents/MacOS/AIQuotaBar
@@ -18,4 +20,6 @@ F|Contents/Resources/Scripts/codex-local-quota.mjs
 F|Contents/Resources/Scripts/quota-supervisor.mjs
 F|Contents/Resources/Scripts/quota.mjs
 F|Contents/Resources/TokenViewer.icns
+F|Contents/Resources/en.lproj/Localizable.strings
+F|Contents/Resources/zh-Hans.lproj/Localizable.strings
 F|Contents/_CodeSignature/CodeResources

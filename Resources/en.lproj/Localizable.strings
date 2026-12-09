@@ -157,6 +157,7 @@
 "language.label" = "Language";
 "language.restart" = "Quit and reopen TokenViewer to apply the language change.";
 "language.system" = "System";
+"menu.antigravity" = "Gemini Only";
 "menu.bars" = "Bars";
 "menu.checkingUpdate" = "Checking for Updates…";
 "menu.claude" = "Claude Only";
@@ -165,6 +166,7 @@
 "menu.codex" = "Codex Only";
 "menu.firstRun" = "Waiting for first-time setup";
 "menu.five" = "Every 5 minutes";
+"menu.geminiClaudeSplit" = "Dual G/C (Gemini/Claude)";
 "menu.interval" = "Auto-refresh: every %@ min";
 "menu.last" = "Last refresh %@";
 "menu.lowPower" = " (Low Power Mode)";

@@ -123,7 +123,17 @@ enum HistoryLocalFiles {
         var gap = false
     }
 
+    /// 在已打开的根目录下做有界枚举。
+    ///
+    /// - `admitDirectory`：目录准入闭包，参数是相对根目录的路径。返回 false 的目录
+    ///   既不打开也不递归，并且**不**把 `gap` 置为 true——这是“按格式契约主动不看”，
+    ///   不是“想看却没看到”。默认全准入，Claude/Codex 既有遍历行为逐字节不变。
+    ///   该目录本身仍计入一次 `entries`（readdir 已经读到它），但其内部条目不再消耗预算。
+    /// - `admitFile`：只对 `.jsonl` 叶子生效的文件准入闭包。
+    /// - 已进入的目录里遇到符号链接仍按旧规则记 `gap = true`：剪枝只作用于真实目录，
+    ///   不会借此放宽对链接的拒绝。
     static func catalog(_ root: Int32, entries: Int, files: Int,
+                        admitDirectory: (String) -> Bool = { _ in true },
                         admitFile: (String) -> Bool = { _ in true }, shouldContinue: () -> Bool) -> Catalog {
         var result = Catalog()
         let device = stamp(root)?.id.device
@@ -152,6 +162,8 @@ enum HistoryLocalFiles {
                 guard path.utf8.count <= 1024, let metadata = named(descriptor, name),
                       metadata.id.device == device else { result.gap = true; continue }
                 if metadata.type == S_IFDIR {
+                    // 先做格式剪枝，再做深度检查：被剪掉的目录无论多深都与本来源无关。
+                    guard admitDirectory(path) else { continue }
                     guard depth < 16 else { result.gap = true; continue }
                     let child = openat(descriptor, name, directoryFlags)
                     guard child >= 0 else { result.gap = true; continue }

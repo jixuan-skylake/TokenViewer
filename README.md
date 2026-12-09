@@ -22,9 +22,9 @@ TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的
 
 ## 下载与安装
 
-**1.0.0（build 50）** 是 TokenViewer 的首个正式版，通过 [GitHub Release v1.0.0](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.0.0) 分发，不经 Mac App Store。
+**1.1.0（build 52）** 是 TokenViewer 当前的正式版本，通过 [GitHub Release v1.1.0](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.0) 分发，不经 Mac App Store。首个正式版为 1.0.0（build 50）。
 
-上面的 v1.0.0 安装包界面为简体中文。1.0.1 的中英文界面是源码更新；可下载的安装包及验证信息仍以 GitHub Releases 为准。
+1.1.0 提供简体中文和英文界面，可在设置中选择或跟随系统语言，退出并重新打开后生效。
 
 - 仅提供 **Apple Silicon（arm64）** 安装包。**macOS 13.0** 是部署目标，不代表在全部支持系统上逐一做过兼容测试。不提供 Intel 或 Universal 安装包。
 - 在同一 Release 下载 DMG 和 `SHA256SUMS`，放到同一目录，打开 DMG 前先校验：
@@ -57,8 +57,9 @@ TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的
 
 ### 本机用量趋势
 
-- 菜单「用量趋势」按 Agent 和本机日历日显示 **7 天或 30 天**，可点选日期查看明细。Claude Code 与 Codex 本机趋势需分别手动启用。
+- 菜单「用量趋势」按 Agent 和本机日历日显示 **7 天或 30 天**，可点选日期查看明细。Claude Code、Codex 与 Antigravity 本机趋势需分别手动启用。
 - Claude Code 仅统计可读的本机助手用量记录；Codex 仅统计符合当前读取契约的本机活动 rollout 完成响应记录（`0.171.0-alpha.13` 格式）。该 Codex 格式不提供模型字段，不猜测模型。
+- Antigravity 仅统计 `~/.gemini/antigravity/brain` 下每个会话原始步骤记录中已完成的模型回复与上下文压缩请求，不读取同目录的完整副本、步骤输出或沙箱文件。上下文压缩请求未标注模型时，按「未标注模型」显示。
 - 不把账户统计、旧版累计计数、订阅额度、Kimi Work 积分或 DSH 钱包放进趋势。未读到记录不等于零，也不代表完整覆盖网页、托管任务或其他设备。
 - 趋势解析在本机进行，保留统计所需的用量元数据，不保存聊天正文。调用官方本机客户端时，客户端可能自行联网；手动检查更新会访问 GitHub，因此「本机数据源」不等于整个工具完全离线。
 

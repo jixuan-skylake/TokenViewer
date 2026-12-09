@@ -19,8 +19,13 @@ actor UsageTrendReaderAdapter {
 
     /// Codex is deliberately not admitted by the product default. The explicit
     /// candidate gate does not replace the controller's per-source user opt-in.
+    ///
+    /// `admitAntigravityTranscriptV1` 同理默认 false：未显式传入时 `supported` 仍只有
+    /// Claude（既有独立测试依赖这一点）。App 入口与界面自测会显式传 true；即便准入了，
+    /// 也要等用户在“用量”页单独勾选 Antigravity 后控制器才会调用 load 读取文件。
     static func standard(home: URL = FileManager.default.homeDirectoryForCurrentUser,
-                         admitCodexRolloutV171Response: Bool = false) -> UsageTrendReaderAdapter {
+                         admitCodexRolloutV171Response: Bool = false,
+                         admitAntigravityTranscriptV1: Bool = false) -> UsageTrendReaderAdapter {
         var admissions: [UsageTrendSource: HistoryLocalAdmission] = [
             .claude: .init(root: home.appendingPathComponent(".claude/projects", isDirectory: true).path,
                            domain: "claude-local-projects-v1", format: .claudeAssistantV1)
@@ -28,6 +33,12 @@ actor UsageTrendReaderAdapter {
         if admitCodexRolloutV171Response {
             admissions[.codex] = .init(root: home.appendingPathComponent(".codex/sessions", isDirectory: true).path,
                                        domain: "codex-local-rollout-v171-response", format: .codexRolloutV171Response)
+        }
+        if admitAntigravityTranscriptV1 {
+            // 根目录固定为 ~/.gemini/antigravity/brain；其下只读取每个会话的
+            // .system_generated/logs/transcript.jsonl（见 HistoryLocalFormat 的剪枝规则）。
+            admissions[.antigravity] = .init(root: home.appendingPathComponent(".gemini/antigravity/brain", isDirectory: true).path,
+                                             domain: "antigravity-local-brain-transcript-v1", format: .antigravityTranscriptV1)
         }
         return UsageTrendReaderAdapter(admissions: admissions)
     }

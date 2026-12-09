@@ -27,6 +27,19 @@ enum QuotaDisplay {
         return display.text(key)
     }
 
+    /// v1.1.0：状态栏悬停提示 / 辅助功能里的 Gemini 一行，例如
+    /// 英文 `Gemini 4 Carbon · 5 hours 87% · Resets Dec 8 3:00 PM`，中文 `Gemini 4 Carbon · 五小时 87% · 重置 12月8日 15:00`。
+    ///
+    /// 输入：`Snapshot.geminiStatusProgress` 选出的原始读数。组名（官方产品名，如 `Gemini 4 Carbon`）保持原文，
+    /// 只翻译应用自有的窗口后缀（经 `metric(_:using:)`）；数值用解析层已格式化的 `valueText`，不重新取整。
+    /// 重置时刻：有结构化 `displayResetAt`（CLI 读数）时按界面语言格式化；只有桌面倒计时原文时沿用原文；
+    /// 都没有时省略整段，绝不编造时间。
+    static func geminiStatusDetail(_ progress: QuotaProgress, using display: AppLocalization = .current) -> String {
+        let value = "\(metric(progress.label, using: display)) \(progress.valueText)"
+        guard let reset = detail(progress, using: display), !reset.isEmpty else { return value }
+        return value + " · " + reset
+    }
+
     static func date(_ value: Date, timeOnly: Bool = false, using display: AppLocalization = .current) -> String {
         let f = DateFormatter()
         f.locale = display.locale

@@ -157,6 +157,7 @@
 "language.label" = "语言";
 "language.restart" = "退出并重新打开 TokenViewer 以应用语言更改。";
 "language.system" = "跟随系统";
+"menu.antigravity" = "只显示 Gemini";
 "menu.bars" = "长条";
 "menu.checkingUpdate" = "正在检查更新…";
 "menu.claude" = "只显示 Claude";
@@ -165,6 +166,7 @@
 "menu.codex" = "只显示 Codex";
 "menu.firstRun" = "等待首次接入";
 "menu.five" = "每 5 分钟刷新";
+"menu.geminiClaudeSplit" = "双行 G/C (Gemini/Claude)";
 "menu.interval" = "自动刷新: 每 %@ 分钟";
 "menu.last" = "上次刷新 %@";
 "menu.lowPower" = "（低电量已放宽）";

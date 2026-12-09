@@ -36,7 +36,7 @@ private let storageName = "AIQuotaBar"
 /// 　  网址契约、实例定址、逐事件身份、预算、稳定 ID、reload / 就绪等待与节能行为均未改动。
 /// 0.2.19 / build 21：新增真实展开态图标 U+E027，保留 U+E02A；字段边界与缺值行为不变。
 /// 0.2.20 / build 22：兼容 2026-12-02 实测周标题图标 U+F003，其余字段与权限不变。
-let appVersion = "1.0.1"
+let appVersion = "1.1.0"
 private let keychainService = "AIQuotaBar"
 
 struct AppConfig: Codable {
@@ -266,10 +266,24 @@ enum QuotaMood: Equatable {
     }
 }
 
+/// 菜单栏状态项的显示档位。
+///
+/// 持久化：`rawValue` 原样写入 `UserDefaults` 的 `statusDisplayMode`，因此**不得改名**既有 case；
+/// 读到未知或缺失的值时回退 `.split`，旧配置与降级回旧版本时都不会崩溃或丢失其他偏好。
+/// `allCases` 的顺序就是设置窗口下拉菜单的顺序，与持久化无关。
+///
+/// 档位语义（状态栏字母前缀不随界面语言变化）：
+/// - `.split`：双行 `A`（Claude）/ `C`（Codex），保留以兼容旧配置，仍是未保存偏好时的默认值。
+/// - `.geminiClaudeSplit`（v1.1.0）：双行 `G`（Antigravity Gemini · Ultra 5x）/ `C`（Claude · Max 20x）。
+///   注意此档里的 `C` 指 **Claude**，与 `.split` 中指 Codex 的 `C` 不同，这是任务单指定的 “G/C” 叫法。
+/// - `.lowest`：在 Claude、Codex，以及**已读到的** Gemini 中取未舍入剩余百分比最低的一项。
+/// - `.claude` / `.antigravity`（v1.1.0）/ `.codex`：只显示单一来源。
 enum StatusDisplayMode: String, CaseIterable {
     case split
+    case geminiClaudeSplit
     case lowest
     case claude
+    case antigravity
     case codex
 
     private static let defaultsKey = "statusDisplayMode"
@@ -286,12 +300,25 @@ enum StatusDisplayMode: String, CaseIterable {
         UserDefaults.standard.set(rawValue, forKey: Self.defaultsKey)
     }
 
-    var menuTitle: String {
+    /// 是否用双行图片绘制（而非单行文字标题）。
+    var isTwoRow: Bool { self == .split || self == .geminiClaudeSplit }
+
+    /// 本档是否固定显示 Gemini 一栏；状态项据此把 Gemini 组名、窗口与重置时刻写进悬停提示。
+    /// `.lowest` 不在此列：它只在 Gemini 恰好是最低项时附上明细（见 `applyStatusDisplay`）。
+    var showsGemini: Bool { self == .geminiClaudeSplit || self == .antigravity }
+
+    var menuTitle: String { menuTitle(using: .current) }
+
+    /// 设置窗口下拉菜单中的档位名。显式传入 `AppLocalization`，自测可在同一进程里
+    /// 同时断言英文与简体中文文案，而不依赖进程启动时选定的语言。
+    func menuTitle(using display: AppLocalization) -> String {
         switch self {
-        case .split: return L("menu.split")
-        case .lowest: return L("menu.lowest")
-        case .claude: return L("menu.claude")
-        case .codex: return L("menu.codex")
+        case .split: return display.text("menu.split")
+        case .geminiClaudeSplit: return display.text("menu.geminiClaudeSplit")
+        case .lowest: return display.text("menu.lowest")
+        case .claude: return display.text("menu.claude")
+        case .antigravity: return display.text("menu.antigravity")
+        case .codex: return display.text("menu.codex")
         }
     }
 }
@@ -399,6 +426,42 @@ struct Snapshot {
         hint(provider: "Claude 网页额度", label: metric.label)
     }
 
+    /// v1.1.0：状态栏使用的 Antigravity Gemini 读数。
+    ///
+    /// 输入：本 snapshot 中的 Antigravity 卡片（`AntigravityQuota.cardKey`，可能是 CLI 读数、桌面读数，
+    /// 或刷新失败后由 `AntigravityQuota.previous` 生成的“上次读取”卡片）。
+    /// 规则：只取 `AntigravityGeminiFamily` 认定为 Gemini 家族的五小时 / 每周窗口，选**未舍入**
+    /// 剩余百分比最低的一条——它就是当前真正卡住 Gemini 使用的那一项（五小时与每周取更紧者；
+    /// Carbon / Neon / Hydrogen 多组同时存在时取最紧的一组）。数值相等时保留来源顺序中的第一条。
+    /// 输出：被选中的原始 `QuotaProgress`（`label` 保持官方组名，便于悬停提示与诊断对照）。
+    /// 回退：没有 Antigravity 卡片、或卡片里没有任何 Gemini 读数时返回 nil；调用方显示 `--`
+    /// 或退回 `AI`，绝不把“未读到”显示成 0%，也不借用 Claude/GPT 组的数值。
+    var geminiStatusProgress: QuotaProgress? {
+        guard let card = cards.first(where: { $0.provider == AntigravityQuota.cardKey }) else { return nil }
+        return card.progress
+            .filter { AntigravityGeminiFamily.contains(metricLabel: $0.label) }
+            .min { $0.clampedPercent < $1.clampedPercent }
+    }
+
+    /// Gemini 在状态栏上的文字，口径与 Claude / Codex 的 `hint` 一致：未舍入值四舍五入成整数百分比。
+    var geminiHint: String? {
+        geminiStatusProgress.map { "\(Int($0.clampedPercent.rounded()))%" }
+    }
+
+    /// 双行档位的上下两行（字母前缀, 数值）。缺值的一行由绘制方显示 `--`。
+    /// `.split` 为 A(Claude)/C(Codex)；`.geminiClaudeSplit` 为 G(Gemini)/C(Claude)；单行档位返回 nil。
+    func twoRowValues(mode: StatusDisplayMode, codexMetric: CodexStatusMetric,
+                      claudeMetric: ClaudeStatusMetric) -> [(prefix: String, value: String?)]? {
+        switch mode {
+        case .split:
+            return [("A", claudeHint(metric: claudeMetric)), ("C", codexDisplayHint(metric: codexMetric, compact: true))]
+        case .geminiClaudeSplit:
+            return [("G", geminiHint), ("C", claudeHint(metric: claudeMetric))]
+        case .lowest, .claude, .antigravity, .codex:
+            return nil
+        }
+    }
+
     func statusTitle(mode: StatusDisplayMode, codexMetric: CodexStatusMetric, claudeMetric: ClaudeStatusMetric) -> String {
         let codexHint = codexDisplayHint(metric: codexMetric)
         let claudeHint = claudeHint(metric: claudeMetric)
@@ -408,6 +471,9 @@ struct Snapshot {
             let claude = claudeHint ?? "--"
             let codex = codexHint ?? "--"
             return "A \(claude) · C \(codex)"
+        case .geminiClaudeSplit:
+            // 与 `.split` 相同：某一行缺值显示 `--`，不因另一行有值而隐藏，也不回退 `AI`。
+            return "G \(geminiHint ?? "--") · C \(claudeHint ?? "--")"
         case .lowest:
             if let lowest = lowestHint(codexMetric: codexMetric, claudeMetric: claudeMetric) {
                 return "AI \(lowest)"
@@ -415,6 +481,11 @@ struct Snapshot {
         case .claude:
             if let claudeHint {
                 return "A \(claudeHint)"
+            }
+        case .antigravity:
+            // 与 `.claude` 相同：没有 Gemini 读数时退回下方的 `AI` / `AI !`。
+            if let geminiHint {
+                return "G \(geminiHint)"
             }
         case .codex:
             if let codexHint {
@@ -432,13 +503,22 @@ struct Snapshot {
     func statusMood(mode: StatusDisplayMode, codexMetric: CodexStatusMetric, claudeMetric: ClaudeStatusMetric) -> QuotaMood {
         let codexValue = Self.percentValue(from: codexHint(metric: codexMetric))
         let claudeValue = Self.percentValue(from: claudeHint(metric: claudeMetric))
+        // 情绪图标与状态栏上显示的整数一致，因此 Gemini 也用舍入后的 hint，而非原始百分比。
+        let geminiValue = Self.percentValue(from: geminiHint)
         let values: [Double]
 
         switch mode {
-        case .split, .lowest:
+        case .split:
             values = [claudeValue, codexValue].compactMap { $0 }
+        case .geminiClaudeSplit:
+            values = [geminiValue, claudeValue].compactMap { $0 }
+        case .lowest:
+            // 最低额度档的标题已纳入 Gemini，情绪也必须纳入，否则会出现“G 0%”配笑脸。
+            values = [claudeValue, codexValue, geminiValue].compactMap { $0 }
         case .claude:
             values = [claudeValue].compactMap { $0 }
+        case .antigravity:
+            values = [geminiValue].compactMap { $0 }
         case .codex:
             values = [codexValue].compactMap { $0 }
         }
@@ -449,6 +529,13 @@ struct Snapshot {
         )
     }
 
+    /// 最低额度档：比较**未舍入**的剩余百分比，返回 `前缀 数值`（如 `G 0%`）。
+    ///
+    /// v1.1.0 起 Antigravity Gemini 作为“可选”参与者加入：只有本 snapshot 确实带有 Gemini 读数时才参与；
+    /// 没有 Antigravity 卡片（未安装、未读取、读取失败且无上次值）时，结果与旧版本逐字相同。
+    /// 舍入平局边界：Gemini 0% 与 Claude 0.4% 在状态栏上都显示 “0%”，按原始值 Gemini 更低，
+    /// 因此显示 `G 0%`；反之 Gemini 0.4% 对 Claude 0% 显示 `A 0%`。原始值完全相等时按
+    /// A（Claude）→ C（Codex）→ G（Gemini）的固定顺序取第一项，结果稳定可复现。
     private func lowestHint(codexMetric: CodexStatusMetric, claudeMetric: ClaudeStatusMetric) -> String? {
         let claudeCard = cards.first { $0.provider == QuotaRailProvider.claude.key }
         let claudePercent = claudeCard?.progress.first { $0.label == claudeMetric.label }?.clampedPercent
@@ -457,7 +544,8 @@ struct Snapshot {
         // change the winning Codex label, never the units of this comparison.
         let values = [
             ("A", claudeHint(metric: claudeMetric), claudePercent),
-            ("C", codexHint(metric: codexMetric), codexPercent)
+            ("C", codexHint(metric: codexMetric), codexPercent),
+            ("G", geminiHint, geminiStatusProgress?.clampedPercent)
         ].compactMap { label, hint, percent -> (String, String, Double)? in
             guard let hint, let value = percent ?? Self.percentValue(from: hint) else { return nil }
             return (label, hint, value)
@@ -3365,7 +3453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let quotaPopoverDismissal = QuotaPopoverDismissal()
     // Admit only the recognized per-response rollout format. The trend
     // controller still requires separate opt-in before reading local files.
-    private lazy var usageTrendReader = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true)
+    // v1.1.0 起同样显式准入 Antigravity transcript v1；准入≠读取，仍需用户逐项勾选。
+    private lazy var usageTrendReader = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true,
+                                                                         admitAntigravityTranscriptV1: true)
     private lazy var glassPopover: QuotaPopover = makeGlassPopover()
 
     private func makeGlassPopover() -> QuotaPopover {
@@ -4618,28 +4708,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         )
     }
 
-    private func applyStatusDisplay(_ snapshot: Snapshot) {
+    /// 状态项使用的 snapshot：网页 / 本机的 Claude、Codex 卡片之外，补上 Antigravity 卡片供 Gemini 档位读取。
+    ///
+    /// 只补 Antigravity 一张卡（刷新失败时用 `AntigravityQuota.previous` 的“上次读取”卡，状态为 warning），
+    /// 不补 Kimi / DSH 钱包卡：那些卡可能是 error 状态，会让旧档位的 `AI !` 判断平白变化。
+    /// 传入的 snapshot 已含 Antigravity 卡片时原样返回，避免重复。存储的 `snapshot` 本身不被修改。
+    private func statusSnapshot(_ base: Snapshot) -> Snapshot {
+        guard let reading = antigravityReading,
+              !base.cards.contains(where: { $0.provider == AntigravityQuota.cardKey }) else { return base }
+        let card = antigravityFailure == nil ? reading : AntigravityQuota.previous(reading)
+        return Snapshot(updatedAt: base.updatedAt, cards: base.cards + [card], diagnosticsLines: base.diagnosticsLines)
+    }
+
+    private func applyStatusDisplay(_ base: Snapshot) {
         if statusIconOnly { showCompactStatusGlyph(); return }
+        let snapshot = statusSnapshot(base)
         let title = snapshot.statusTitle(mode: statusMode, codexMetric: codexStatusMetric, claudeMetric: claudeStatusMetric)
         let mood = snapshot.statusMood(mode: statusMode, codexMetric: codexStatusMetric, claudeMetric: claudeStatusMetric)
-        guard statusMode == .split, let button = statusItem.button else {
-            applyStatusTitle(title, showIcon: false, mood: mood)
+        // Gemini 的具体组名、窗口与重置时刻只放在悬停提示 / 辅助功能里，不占状态栏宽度。
+        // 最低额度档只在 Gemini 胜出（标题为 `AI G …`）时附上，Claude / Codex 胜出时提示里不出现无关的 Gemini 行。
+        let showGeminiDetail = statusMode.showsGemini || (statusMode == .lowest && title.hasPrefix("AI G "))
+        let geminiDetail = showGeminiDetail
+            ? snapshot.geminiStatusProgress.map { "\n" + QuotaDisplay.geminiStatusDetail($0) } ?? "" : ""
+        guard let rows = snapshot.twoRowValues(mode: statusMode, codexMetric: codexStatusMetric,
+                                               claudeMetric: claudeStatusMetric),
+              let button = statusItem.button else {
+            applyStatusTitle(title, showIcon: false, mood: mood, detail: geminiDetail)
             return
         }
 
-        button.image = Self.makeSplitStatusImage(
-            mood: mood,
-            claude: snapshot.claudeHint(metric: claudeStatusMetric),
-            codex: snapshot.codexDisplayHint(metric: codexStatusMetric, compact: true)
-        )
+        button.image = Self.makeSplitStatusImage(mood: mood, rows: rows)
         button.imagePosition = .imageOnly
         button.title = ""
         let accessibleTitle = "\(mood.displayAccessibilityLabel) · \(title)"
-        button.toolTip = L("menu.clickQuota", accessibleTitle)
-        button.setAccessibilityTitle(accessibleTitle)
+        button.toolTip = L("menu.clickQuota", accessibleTitle) + geminiDetail
+        button.setAccessibilityTitle(accessibleTitle + geminiDetail)
     }
 
-    private func applyStatusTitle(_ title: String, showIcon: Bool = true, mood: QuotaMood? = nil) {
+    /// `detail`：可选的补充行（以换行开头），只追加到悬停提示与辅助功能标题，不进入状态栏文字。
+    private func applyStatusTitle(_ title: String, showIcon: Bool = true, mood: QuotaMood? = nil, detail: String = "") {
         if statusIconOnly { showCompactStatusGlyph(); return }
         guard let button = statusItem.button else { return }
         let image = mood.map { Self.makeMoodStatusIcon($0) } ?? (showIcon ? statusIcon : nil)
@@ -4655,8 +4762,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             button.title = title
         }
         let moodPrefix = mood.map { $0.displayAccessibilityLabel + " · " } ?? ""
-        button.toolTip = L("menu.clickQuota", moodPrefix + title)
-        button.setAccessibilityTitle("\(moodPrefix)\(title)")
+        button.toolTip = L("menu.clickQuota", moodPrefix + title) + detail
+        button.setAccessibilityTitle("\(moodPrefix)\(title)\(detail)")
     }
 
     private var statusIconOnly: Bool {
@@ -4799,10 +4906,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         menu.addItem(item)
     }
 
-    private static func makeSplitStatusImage(mood: QuotaMood, claude: String?, codex: String?) -> NSImage {
-        let codexText = "C \(codex ?? "--")"
+    /// 双行状态栏图片：左侧情绪图标，右侧上下两行 `前缀 数值`（缺值显示 `--`）。
+    ///
+    /// v1.1.0 起由 `Snapshot.twoRowValues` 提供行内容，`.split`（A/C）与 `.geminiClaudeSplit`（G/C）
+    /// 共用同一绘制。宽度按**两行中较宽者**计算（旧版只量第二行，因为 Codex Credits 文本总是更宽；
+    /// G/C 档的第二行是 Claude 百分比，第一行可能更宽），最小 63pt 与旧版一致，高度固定 22pt。
+    /// 非 private 仅为让离线自测验证尺寸与行文本，生产只由 `applyStatusDisplay` 调用。
+    static func makeSplitStatusImage(mood: QuotaMood, rows: [(prefix: String, value: String?)]) -> NSImage {
+        let texts = rows.prefix(2).map { "\($0.prefix) \($0.value ?? "--")" }
         let font = NSFont.monospacedDigitSystemFont(ofSize: 8.5, weight: .semibold)
-        let width = ceil((codexText as NSString).size(withAttributes: [.font: font]).width)
+        let width = texts.map { ceil(($0 as NSString).size(withAttributes: [.font: font]).width) }.max() ?? 0
         let size = NSSize(width: max(63, width + 21), height: 22)
         return NSImage(size: size, flipped: true) { rect in
             NSColor.clear.setFill()
@@ -4819,9 +4932,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 .paragraphStyle: paragraph
             ]
 
-            let claudeText = "A \(claude ?? "--")"
-            (claudeText as NSString).draw(in: NSRect(x: 19, y: 1, width: size.width - 20, height: 10), withAttributes: attributes)
-            (codexText as NSString).draw(in: NSRect(x: 19, y: 11, width: size.width - 20, height: 10), withAttributes: attributes)
+            for (index, text) in texts.enumerated() {
+                (text as NSString).draw(in: NSRect(x: 19, y: 1 + CGFloat(index) * 10, width: size.width - 20, height: 10),
+                                        withAttributes: attributes)
+            }
             return true
         }
     }
@@ -5168,6 +5282,11 @@ enum SelfTest {
         testAppearanceAndMenu(reporter, rootDirectory: rootDirectory)
         testQuotaSetup(reporter)
         testAntigravityQuota(reporter)
+        // v1.1.0：Gemini 4 分组识别、Dual G/C / 只显示 Gemini、最低额度含 Gemini 与中英双语（全部离线合成）。
+        GeminiStatusSelfTests.run(reporter)
+        // v1.1.0：Antigravity 本机每日 Token 趋势——目录剪枝、会话命名空间去重、日聚合与用量页 3 开关布局
+        // （只在 /private/tmp 下自建的合成 brain 目录里读写，不触碰真实 ~/.gemini）。
+        AntigravityUsageTrendSelfTests.run(reporter)
         testLocalQuota(reporter)
         reporter.equal("额度顺序移动、持久化和恢复默认", QuotaProviderOrder.selfTest(), [])
         reporter.equal("浮条详细指标可点击选择", QuotaRailDetail.metricSelectionSelfTest(), [])
@@ -6430,7 +6549,10 @@ if CommandLine.arguments.contains("--local-quota-diagnostics") {
 if CommandLine.arguments.contains("--antigravity-quota-diagnostics") {
     do {
         let card = try AntigravityCLIQuota.executable() == nil ? AntigravityQuota.read() : AntigravityCLIQuota.read()
-        for metric in card.progress { print("\(metric.label): \(metric.valueText)") }
+        // 原始标签逐字输出；Gemini 家族读数在其后追加 `[Gemini · 档位]` 标注，便于对照分组识别是否命中。
+        for metric in card.progress {
+            print("\(metric.label): \(metric.valueText)\(AntigravityGeminiFamily.diagnosticTag(metricLabel: metric.label))")
+        }
         exit(0)
     } catch {
         print((error as? AntigravityQuota.Failure)?.rawValue ?? AntigravityQuota.Failure.ambiguous.rawValue)

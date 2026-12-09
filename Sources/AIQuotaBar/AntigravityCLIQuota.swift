@@ -174,3 +174,80 @@ enum AntigravityCLIQuota {
                          progress: metrics, confirmedAt: at, quotaSourceLabel: sourceLabel)
     }
 }
+
+// MARK: - Gemini 家族识别（v1.1.0 · Ultra 5x 主力组）
+
+/// Antigravity 额度分组的 Gemini 家族识别。
+///
+/// 职责边界：
+/// - 只做“这条读数是否属于 Gemini 主力组”的**分类**，不改写、不规范化任何读数的 `label`。
+///   CLI 返回的 `Gemini 4 Carbon` / `Gemini 4 Neon` / `Gemini 4 Hydrogen` 等官方组名原样保留在
+///   `QuotaProgress.label` 中（如 `Gemini 4 Carbon · 五小时`），供浮条已保存的指标选择、诊断输出与
+///   问题排查逐字匹配；旧版本已经存入偏好的 `Gemini · 每周` 等标签也因此保持不变。
+/// - `Gemini Models` / `Gemini 模型` 这类“整组”标题仍由 `AntigravityQuota.Group(heading:)` 折成
+///   既有的 `Gemini`（解析层历来如此，改动会让旧偏好失配），这里把折叠后的 `Gemini` 也认作家族成员。
+/// - `Claude and GPT models`（折叠后为 `Claude/GPT`）以及任何不以 `Gemini` 单词开头的组名都**不是** Gemini。
+///
+/// 输入：组标题（读数标签 ` · ` 之前的部分）或完整读数标签。
+/// 输出：是否属于 Gemini 家族；Carbon / Neon / Hydrogen 档位只用于诊断标注，不参与额度计算。
+/// 异常与回退：无法识别的组名返回 nil / false，调用方按“该组不是 Gemini”处理，绝不借用其他组的数值。
+enum AntigravityGeminiFamily {
+    /// Ultra 5x 下 Antigravity 暴露的三个 Gemini 4 档位（能力顺序 Carbon > Neon > Hydrogen）。
+    /// rawValue 是诊断输出里的英文档位名，不随界面语言变化。
+    enum Tier: String, CaseIterable {
+        case carbon = "Carbon"
+        case neon = "Neon"
+        case hydrogen = "Hydrogen"
+    }
+
+    /// 读数标签固定为 `组标题 · 窗口`（窗口为 `五小时` 或 `每周`）。返回 ` · ` 之前的组标题；
+    /// 不符合两段式的标签返回 nil，调用方应视为“无法归属”而不是 Gemini。
+    static func groupTitle(ofMetricLabel label: String) -> String? {
+        let parts = label.components(separatedBy: " · ")
+        guard parts.count == 2, !parts[0].isEmpty else { return nil }
+        return parts[0]
+    }
+
+    /// 识别 Carbon / Neon / Hydrogen 档位。允许可选的版本号（`Gemini 4 Carbon`、`Gemini 4.5 Neon`、
+    /// `Gemini Hydrogen`），大小写与连续空白不敏感；档位词之后不允许再跟其他词，避免把
+    /// `Gemini 4 Carbon Credits` 这类非额度文字误判成档位。
+    static func tier(groupTitle: String) -> Tier? {
+        let title = normalized(groupTitle)
+        let pattern = #"^gemini(?: [0-9]+(?:\.[0-9]+)?)? (carbon|neon|hydrogen)$"#
+        guard let range = title.range(of: pattern, options: [.regularExpression, .caseInsensitive]) else { return nil }
+        let word = title[range].split(separator: " ").last.map { String($0).lowercased() }
+        return Tier.allCases.first { $0.rawValue.lowercased() == word }
+    }
+
+    /// 组标题是否属于 Gemini 家族：
+    /// 1. 桌面 / CLI 的整组标题（`Gemini Models`、`Gemini 模型`）及其折叠结果 `Gemini`；
+    /// 2. 三个 Gemini 4 档位；
+    /// 3. 其余以 `Gemini` 单词开头的官方组名（如既有测试中的 `Gemini 4 Argon`），以免新档位上线后静默掉出主力组。
+    static func contains(groupTitle: String) -> Bool {
+        let title = normalized(groupTitle)
+        if AntigravityQuota.Group(heading: title) == .gemini { return true }
+        if title.caseInsensitiveCompare(AntigravityQuota.Group.gemini.rawValue) == .orderedSame { return true }
+        if tier(groupTitle: title) != nil { return true }
+        return title.range(of: #"^gemini(?: |$)"#, options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    /// 完整读数标签（`组标题 · 窗口`）是否属于 Gemini 家族。窗口必须是解析层产出的
+    /// `五小时` / `每周`，其他形状一律 false。
+    static func contains(metricLabel label: String) -> Bool {
+        guard let title = groupTitle(ofMetricLabel: label),
+              let window = label.components(separatedBy: " · ").last,
+              ["五小时", "每周"].contains(window) else { return false }
+        return contains(groupTitle: title)
+    }
+
+    /// 诊断输出用的家族标注：Gemini 档位为 ` [Gemini · Carbon]`，其余 Gemini 组为 ` [Gemini]`，
+    /// 非 Gemini 返回空串。原始标签不变，只在其后追加，方便对照官方 CLI 的组名排查匹配问题。
+    static func diagnosticTag(metricLabel label: String) -> String {
+        guard contains(metricLabel: label), let title = groupTitle(ofMetricLabel: label) else { return "" }
+        return tier(groupTitle: title).map { " [Gemini · \($0.rawValue)]" } ?? " [Gemini]"
+    }
+
+    private static func normalized(_ value: String) -> String {
+        value.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+}

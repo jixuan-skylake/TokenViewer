@@ -6,6 +6,27 @@
 
 版本号沿用应用自身的 `CFBundleShortVersionString`，`build` 对应 `CFBundleVersion`。
 
+## 1.1.0（build 52）
+
+### 新增
+
+- 完整的简体中文与英文界面。可在设置中选择语言或跟随系统，退出并重新打开后生效。
+- 菜单栏显示新增「双行 G/C (Gemini/Claude)」与「只显示 Gemini」，并识别 Antigravity 的 `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen` 与 `Gemini Models` 分组。
+- 「用量」7 天 / 30 天本机每日 Token 趋势可选读取 Antigravity 本机会话日志（`~/.gemini/antigravity/brain`），与 Claude Code、Codex 一样须分别手动启用。新增的解析规则只统计每个会话原始步骤记录中已完成的模型回复与上下文压缩请求，不需要新的系统权限。
+
+### 修复
+
+- 菜单栏「最低额度」在已读到 Antigravity Gemini 时，用未舍入的原始百分比参与比较，修复 0% 与舍入后同显示为 0% 的正数之间的平局判断。
+- 双行菜单栏图标按上下两行中较宽的一行加宽，首行较宽时不再被裁切。
+- 缩短英文设置标签，使其适配原生控件宽度。
+
+### 已知限制
+
+- 发布包仍仅面向 Apple Silicon（arm64），部署目标为 macOS 13.0；部署目标不是全版本兼容测试声明。
+- 发行包的签名和公证以对应 GitHub Release 公布的结果为准。本地 ad-hoc 构建未经 Apple 公证。请使用 Release 的 `SHA256SUMS` 验证下载，不要关闭系统保护。
+- 趋势仅反映当前设备上可读取、且已手动启用来源的本机记录，不代表账户全部使用量。Kimi Work 会员积分和 DeepSeek Harness 钱包余额不计入 Token 趋势。
+- Antigravity 趋势依赖其本机日志格式；格式变化时相应记录可能读不到或被记为无效，不会以 0 补齐。
+
 ## 1.0.0（build 50）：TokenViewer 首个正式版
 
 ### 新增

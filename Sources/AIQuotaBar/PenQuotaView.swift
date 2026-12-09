@@ -39,6 +39,8 @@ final class PenQuotaView: NSView {
     /// Kimi Code and the DSH wallet use fixed rows, so a reading never moves
     /// the surrounding layout.
     static let contentHeight: CGFloat = 392
+    /// “用量”页来源开关的列数。380pt 宽的弹窗在 20pt 边距内只放得下两列原生开关。
+    static let usageToggleColumns = 2
     private let snapshot: Snapshot?
     private let page: Page
     private let style: VisualizationStyle
@@ -59,7 +61,12 @@ final class PenQuotaView: NSView {
         self.usageHistory = page == .usage ? usageHistory : nil
         let sources = page == .usage && usageHistory != nil
             ? UsageTrendSource.allCases.filter { usageTrend?.supported.contains($0) == true } : []
-        usageControlsHeight = sources.isEmpty ? 0 : 28
+        // 来源开关按 2 列网格折行：每行 24pt，外加 4pt 与图表的间距。
+        // 1 行（≤ 2 个来源）= 28pt，与 v1.0.x 单行布局像素级一致；
+        // 2 行（3 个来源）= 52pt，47 + 52 + 图表 242 = 341 ≤ contentHeight 392，
+        // 不需要额外滚动，也不需要把开关包进卡片。
+        let rows = (sources.count + Self.usageToggleColumns - 1) / Self.usageToggleColumns
+        usageControlsHeight = rows == 0 ? 0 : CGFloat(rows) * 24 + 4
         let extra = page == .quotas ? Self.additionalQuotaHeight(snapshot) : 0
         super.init(frame: NSRect(x: 0, y: 0, width: Self.width, height: Self.contentHeight + extra))
         setAccessibilityElement(self.usageHistory == nil)
@@ -78,7 +85,10 @@ final class PenQuotaView: NSView {
                 let toggle = UsageTrendConsentButton(source: source, enabled: usageTrend?.enabled.contains(source) == true) {
                     [weak usageTrend] enabled in usageTrend?.setEnabled(source, enabled)
                 }
-                toggle.frame = NSRect(x: 20 + 165 * CGFloat(index), y: 47, width: 163, height: 22)
+                // 先行后列：第 0、1 个在第一行左右两列，第 2 个换到第二行左列。
+                // 列宽 163pt + 2pt 间隔，第二列右缘 20 + 165 + 163 = 348 ≤ 380 - 20。
+                let column = index % Self.usageToggleColumns, row = index / Self.usageToggleColumns
+                toggle.frame = NSRect(x: 20 + 165 * CGFloat(column), y: 47 + 24 * CGFloat(row), width: 163, height: 22)
                 addSubview(toggle)
             }
         }

@@ -358,9 +358,11 @@ final class QuotaPopover: NSObject {
         check(surface.usageHistory.selection.model == wanted, "intermediate unknown snapshot keeps the model filter")
         surface.applyUsageHistory(fixture)
         check(surface.usageHistory.selection.model == wanted, "replacement snapshot restores the retained model filter")
-        defaults.removeObject(forKey: UsageTrendSource.claude.preferenceKey)
-        defaults.removeObject(forKey: UsageTrendSource.codex.preferenceKey)
-        let previewSources = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true).supported
+        // 三个来源的偏好键都先清空，确保每次自测都从“全部未勾选”起步。
+        for source in UsageTrendSource.allCases { defaults.removeObject(forKey: source.preferenceKey) }
+        // 与 App 入口相同的准入组合：Claude + Codex rollout + Antigravity transcript。
+        let previewSources = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true,
+                                                              admitAntigravityTranscriptV1: true).supported
         let trend = UsageTrendController(defaults: defaults, supported: previewSources) { _, _, _, _ in nil }
         surface.prepareUsageTrend(trend)
         let replacement = UsageTrendController(defaults: defaults, supported: [.codex]) { _, _, _, _ in nil }
@@ -368,8 +370,18 @@ final class QuotaPopover: NSObject {
         func consent(_ title: String) -> NSButton? {
             document()?.subviews.compactMap { $0 as? NSButton }.first { $0.title == title }
         }
-        check(consent("Claude Code")?.state == .off && consent("Codex")?.state == .off && trend.snapshot() == nil,
-              "both admitted sources have separate unchecked native controls")
+        check(previewSources == Set(UsageTrendSource.allCases), "app admission set covers Claude Code, Codex and Antigravity")
+        check(consent("Claude Code")?.state == .off && consent("Codex")?.state == .off &&
+              consent("Antigravity")?.state == .off && trend.snapshot() == nil,
+              "all three admitted sources have separate unchecked native controls")
+        consent("Antigravity")?.performClick(nil)
+        check(trend.enabled == [.antigravity] && defaults.bool(forKey: UsageTrendSource.antigravity.preferenceKey) &&
+              !defaults.bool(forKey: UsageTrendSource.claude.preferenceKey) &&
+              !defaults.bool(forKey: UsageTrendSource.codex.preferenceKey) && trend.snapshot() == nil,
+              "native Antigravity opt-in is independent and fabricates no data")
+        consent("Antigravity")?.performClick(nil)
+        check(trend.enabled.isEmpty && !defaults.bool(forKey: UsageTrendSource.antigravity.preferenceKey),
+              "native Antigravity opt-out revokes just that source")
         consent("Codex")?.performClick(nil)
         check(trend.enabled == [.codex] && defaults.bool(forKey: UsageTrendSource.codex.preferenceKey) &&
               !defaults.bool(forKey: UsageTrendSource.claude.preferenceKey) && trend.snapshot() == nil,

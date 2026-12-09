@@ -1,5 +1,5 @@
 #!/bin/zsh
-# 从干净提交构建 TokenViewer v1.0.0（Apple Silicon / arm64）；保留旧下载资产名。
+# 从干净提交构建 TokenViewer v1.1.0（Apple Silicon / arm64）；保留旧下载资产名。
 #
 # 用法：
 #   ./Scripts/build-release.sh [--check] [--output <目录>] [--layout-python <绝对路径>]
@@ -46,7 +46,7 @@ readonly SWIFT_TARGET="arm64-apple-macos${TARGET_MIN_MACOS}"
 readonly DMG_BASENAME='AIQuotaBar-macOS-arm64.dmg'
 readonly SUMS_BASENAME='SHA256SUMS'
 readonly INFO_BASENAME="${DMG_BASENAME:r}.build-info.txt"
-readonly RELEASE_VERSION='1.0.0'
+readonly RELEASE_VERSION='1.1.0'
 readonly INTERNAL_APP='AIQuotaBar.app'
 readonly DISPLAY_APP='TokenViewer.app'
 readonly EXECUTABLE_REL='Contents/MacOS/AIQuotaBar'
@@ -80,7 +80,7 @@ typeset -ga COMMITTED=()
 # 它一定是本轮 O_CREAT|O_EXCL 创建出来的路径，所以绝不会误删既存文件或链接。
 typeset -g PENDING_LEAF=''
 
-# BUNDLE_POLICY 契约：由维护者批准并和 v1.0.0 源码一起提交；不能从构建结果自动生成。
+# BUNDLE_POLICY 契约：由维护者批准并和 v1.1.0 源码一起提交；不能从构建结果自动生成。
 # 每行 D|Contents/...（目录，含 Contents）或 F|Contents/...（普通文件），相对 app 根；
 # ASCII 路径、无空行/重复/链接；包含所有目录、签名资源和普通文件。顺序不影响比对。
 # 没有该文件时仅能做 --check，不能实际构建、打包或输出资产。

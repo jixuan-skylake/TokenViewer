@@ -319,10 +319,19 @@ struct HistoryLocalReader: Sendable {
 
     private mutating func scanFiles(_ root: Int32, source: HistoryLocalAdmission, start: Date, now: Date, pass: Pass) throws {
         let codexRollout = source.format == .codexRolloutV171Response
+        // Antigravity 的 brain 目录里绝大多数条目是步骤输出与沙箱文件，只有每个会话下
+        // 唯一一份原始 transcript.jsonl 计费。目录剪枝与文件准入都由格式契约决定，
+        // 其它格式继续使用默认的全准入目录遍历。
+        let antigravity = source.format == .antigravityTranscriptV1
         if generation.discover {
             let catalog = Files.catalog(root, entries: max(0, pass.limits.entries - pass.entries),
                                         files: pass.limits.checkpoints,
-                                        admitFile: { !codexRollout || HistoryLocalFormat.originalCodexThread(in: $0) != nil },
+                                        admitDirectory: { !antigravity || HistoryLocalFormat.allowsAntigravityDirectory($0) },
+                                        admitFile: { path in
+                                            if codexRollout { return HistoryLocalFormat.originalCodexThread(in: path) != nil }
+                                            if antigravity { return HistoryLocalFormat.originalAntigravityConversation(in: path) != nil }
+                                            return true
+                                        },
                                         shouldContinue: pass.canWork)
             pass.entries += catalog.entries
             try pass.checkCancellation()
@@ -379,7 +388,10 @@ struct HistoryLocalReader: Sendable {
             var cursor = previous ?? Cursor(stamp: stamp)
             cursor.stamp = stamp
             cursor.atEOF = false
-            let originalThread = codexRollout ? HistoryLocalFormat.originalCodexThread(in: file.path) : nil
+            // Codex 用文件名里的线程 ID，Antigravity 用路径里的会话 UUID；两者都作为
+            // 解码时的命名空间，保证跨文件的同名步骤/响应不会互相冲突。
+            let originalThread = codexRollout ? HistoryLocalFormat.originalCodexThread(in: file.path)
+                : antigravity ? HistoryLocalFormat.originalAntigravityConversation(in: file.path) : nil
             let stage = try frames(fd, cursor: cursor, decoder: decoder, format: source.format,
                                    originalThread: originalThread, pass: pass)
             guard Files.stamp(fd) == stamp, Files.inspect(root, relative: file.path) == stamp else { throw Abort.changed }
