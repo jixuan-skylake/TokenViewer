@@ -36,7 +36,7 @@ private let storageName = "AIQuotaBar"
 /// 　  网址契约、实例定址、逐事件身份、预算、稳定 ID、reload / 就绪等待与节能行为均未改动。
 /// 0.2.19 / build 21：新增真实展开态图标 U+E027，保留 U+E02A；字段边界与缺值行为不变。
 /// 0.2.20 / build 22：兼容 2026-12-02 实测周标题图标 U+F003，其余字段与权限不变。
-let appVersion = "1.0.1"
+let appVersion = "1.1.0"
 private let keychainService = "AIQuotaBar"
 
 struct AppConfig: Codable {
@@ -3453,7 +3453,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let quotaPopoverDismissal = QuotaPopoverDismissal()
     // Admit only the recognized per-response rollout format. The trend
     // controller still requires separate opt-in before reading local files.
-    private lazy var usageTrendReader = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true)
+    // v1.1.0 起同样显式准入 Antigravity transcript v1；准入≠读取，仍需用户逐项勾选。
+    private lazy var usageTrendReader = UsageTrendReaderAdapter.standard(admitCodexRolloutV171Response: true,
+                                                                         admitAntigravityTranscriptV1: true)
     private lazy var glassPopover: QuotaPopover = makeGlassPopover()
 
     private func makeGlassPopover() -> QuotaPopover {
@@ -5282,6 +5284,9 @@ enum SelfTest {
         testAntigravityQuota(reporter)
         // v1.1.0：Gemini 4 分组识别、Dual G/C / 只显示 Gemini、最低额度含 Gemini 与中英双语（全部离线合成）。
         GeminiStatusSelfTests.run(reporter)
+        // v1.1.0：Antigravity 本机每日 Token 趋势——目录剪枝、会话命名空间去重、日聚合与用量页 3 开关布局
+        // （只在 /private/tmp 下自建的合成 brain 目录里读写，不触碰真实 ~/.gemini）。
+        AntigravityUsageTrendSelfTests.run(reporter)
         testLocalQuota(reporter)
         reporter.equal("额度顺序移动、持久化和恢复默认", QuotaProviderOrder.selfTest(), [])
         reporter.equal("浮条详细指标可点击选择", QuotaRailDetail.metricSelectionSelfTest(), [])

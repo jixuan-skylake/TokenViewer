@@ -22,9 +22,9 @@ The screenshots use synthetic demo data, not real account usage.
 
 ## Download and install
 
-**1.0.0 (build 50)** is the first stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.0.0); it is not distributed through the Mac App Store.
+**1.1.0 (build 52)** is the current stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.0); it is not distributed through the Mac App Store. The first stable release was 1.0.0 (build 50).
 
-The v1.0.0 installer linked above has a Simplified Chinese interface. Version 1.0.1 adds English and Simplified Chinese to the source. Check GitHub Releases for available installers and verification details.
+Version 1.1.0 includes English and Simplified Chinese. Choose a language in Settings or follow the system language; quit and reopen TokenViewer to apply the change.
 
 - The installer supports **Apple Silicon (arm64)** only. **macOS 13.0** is the deployment target, not a claim of testing on every supported macOS version. There is no Intel or Universal installer.
 - Download the DMG and `SHA256SUMS` from the same release. Put them in the same directory and run:
@@ -35,7 +35,7 @@ The v1.0.0 installer linked above has a Simplified Chinese interface. Version 1.
 
   Do not open the DMG if verification fails. A matching checksum does not replace signature or notarization checks.
 - Open the verified DMG, drag **TokenViewer** to **Applications**, and launch it from there.
-- The official 1.0.0 DMG is signed with Developer ID, notarized by Apple, and stapled. Local **ad-hoc signed** builds are not notarized and may be blocked. See [Apple's guidance](https://support.apple.com/en-us/102445). Do not disable Gatekeeper or other system protections or remove quarantine attributes.
+- Signing and notarization status for each download is stated on its GitHub Release. Local **ad-hoc signed** builds are not notarized and may be blocked. See [Apple's guidance](https://support.apple.com/en-us/102445). Do not disable Gatekeeper or other system protections or remove quarantine attributes.
 
 ### Updates and history
 
@@ -57,8 +57,9 @@ Normal quota refresh does not require Chrome and does not read or reload usage w
 
 ### Local usage trends
 
-- Open **Usage** in the menu-bar popover for **7- or 30-day** totals, grouped by agent and local calendar day. Select a day to see its breakdown. Enable Claude Code and Codex history separately.
+- Open **Usage** in the menu-bar popover for **7- or 30-day** totals, grouped by agent and local calendar day. Select a day to see its breakdown. Enable Claude Code, Codex, and Antigravity history separately.
 - Claude Code counts readable local assistant usage records. Codex counts compatible local rollout completion records (`0.171.0-alpha.13` format). That format does not identify a model, so TokenViewer does not guess.
+- Antigravity counts completed model responses and context-compaction requests from each conversation's original step log under `~/.gemini/antigravity/brain`. It skips the full copy in the same folder, step outputs, and sandbox files. Compaction requests without a model are shown as unlabeled.
 - Account statistics, legacy cumulative counters, subscription quota, Kimi Work points, and DSH wallet balances are not included. A missing reading is not zero. Web or hosted activity and activity on other devices may be absent.
 - Parsing takes place locally. TokenViewer retains usage metadata needed for the chart, not chat transcripts. Official clients may connect to their own services, and a manual update check contacts GitHub.
 

@@ -20,15 +20,25 @@ struct HistoryLocalRecordGate {
         "input_tokens", "output_tokens", "cached_input_tokens", "reasoning_output_tokens",
         "total_tokens", "cache_write_input_tokens"
     ]
+    /// Antigravity transcript 顶层（path == []）的数值键。计数字段决定账单总量，
+    /// step_index 决定去重键，所以都必须是精确整数：否则 JSONDecoder 会把 `12.9`
+    /// 截成 12、把 `1e3` 当成 1000，两行内容不同却得到同一身份或同一总量。
+    private static let antigravityIntegerKeys: Set<String> = [
+        "input_tokens", "output_tokens", "cache_read_tokens", "cache_creation_tokens", "step_index"
+    ]
     private let bytes: [UInt8]
     private let codexRollout: Bool
+    private let antigravityTranscript: Bool
     private var cursor = 0
 
-    init(_ data: Data, codexRollout: Bool = false) throws {
+    /// `antigravityTranscript` 只额外收紧 Antigravity 顶层数值键，不改变 Claude/Codex
+    /// 既有路径上的任何判定（两种模式互不叠加，默认值保持旧语义）。
+    init(_ data: Data, codexRollout: Bool = false, antigravityTranscript: Bool = false) throws {
         guard !data.isEmpty, data.count <= Self.maxBytes else { throw HistoryLocalRecordError.invalid }
         guard String(data: data, encoding: .utf8) != nil else { throw HistoryLocalRecordError.invalid }
         bytes = Array(data)
         self.codexRollout = codexRollout
+        self.antigravityTranscript = antigravityTranscript
         guard !bytes.contains(10) else { throw HistoryLocalRecordError.invalid }
         space()
         guard peek == 123 else { throw HistoryLocalRecordError.invalid }
@@ -96,6 +106,17 @@ struct HistoryLocalRecordGate {
                         throw HistoryLocalRecordError.invalid
                     }
                     guard Int64(String(decoding: lexeme, as: UTF8.self)) != nil else { throw HistoryLocalRecordError.invalid }
+                }
+                if antigravityTranscript && path.isEmpty && Self.antigravityIntegerKeys.contains(key) {
+                    // null 表示“该步骤没有这项”，由投影层按缺省处理；其余取值必须是
+                    // 纯十进制数字且能放进 Int64——负号、小数点、指数、字符串、布尔都拒绝。
+                    let lexeme = bytes[start..<cursor]
+                    if !lexeme.elementsEqual("null".utf8) {
+                        guard !lexeme.isEmpty, lexeme.allSatisfy({ (48...57).contains($0) }),
+                              Int64(String(decoding: lexeme, as: UTF8.self)) != nil else {
+                            throw HistoryLocalRecordError.invalid
+                        }
+                    }
                 }
                 space()
             } while consume(44)

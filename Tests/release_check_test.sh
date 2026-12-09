@@ -107,6 +107,14 @@ else
   bad "CFBundleVersion 不是正整数：$PLIST_BUILD"
 fi
 
+# 目标发布版本只有一个事实来源：Scripts/build-release.sh 的 RELEASE_VERSION。
+# 测试从脚本里动态读取，避免每次发版都要同步改两处硬编码。
+SCRIPT_RELEASE_VERSION=$(sed -n "s/^readonly RELEASE_VERSION='\(.*\)'$/\1/p" "$SCRIPT")
+if [[ $SCRIPT_RELEASE_VERSION == <->.<->.<-> ]]; then
+  ok "脚本声明了唯一的目标发布版本（$SCRIPT_RELEASE_VERSION）"
+else
+  bad "读不出脚本的 RELEASE_VERSION：「$SCRIPT_RELEASE_VERSION」"
+fi
 SCRIPT_MIN_OS=$(sed -n "s/^readonly TARGET_MIN_MACOS='\(.*\)'$/\1/p" "$SCRIPT")
 SCRIPT_ARCH=$(sed -n "s/^readonly TARGET_ARCH='\(.*\)'$/\1/p" "$SCRIPT")
 SCRIPT_DMG=$(sed -n "s/^readonly DMG_BASENAME='\(.*\)'$/\1/p" "$SCRIPT")
@@ -115,12 +123,15 @@ assert_eq "脚本只针对 arm64" "arm64" "$SCRIPT_ARCH"
 assert_eq "固定资产名" "AIQuotaBar-macOS-arm64.dmg" "$SCRIPT_DMG"
 
 CHANGELOG_TOP=$(sed -n 's/^## \[\{0,1\}\([0-9][0-9.]*\)\]\{0,1\}.*$/\1/p' CHANGELOG.md | head -1)
-if [[ $PLIST_VERSION == 1.0.0 ]]; then
+# 源码版本与脚本目标版本一致时，才是“正式版树”：此时 CHANGELOG 与 README 必须已经写好
+# 这个版本，不允许 SKIP。版本不一致（开发中的中间版本）时脚本本身会拒绝实际打包。
+if [[ -n $SCRIPT_RELEASE_VERSION && $PLIST_VERSION == "$SCRIPT_RELEASE_VERSION" ]]; then
   assert_eq "CHANGELOG 最新条目等于公开目标版本" "$PLIST_VERSION" "$CHANGELOG_TOP"
   assert_contains "README 写了公开目标版本" README.md "$PLIST_VERSION"
+  assert_contains "README.en 写了公开目标版本" README.en.md "$PLIST_VERSION"
 else
   (( skip += 1 ))
-  print -r -- "  SKIP  README/CHANGELOG 现版本检查等到 1.0.0；当前版本禁止实际打包"
+  print -r -- "  SKIP  README/CHANGELOG 现版本检查等到 $SCRIPT_RELEASE_VERSION；当前版本禁止实际打包"
 fi
 
 assert_contains "README 有 latest 直链" README.md \
@@ -537,10 +548,12 @@ run_check_in "$G/clean" "git status 查询失败被拒绝（不当成 clean）" 
 chmod 644 "$G/clean/.git/index"
 
 # ── 真实打包前置门槛与合成失败清理 ────────────────────────────────────────────
+# FUTURE 是“目标版本”的合成树：版本号取自脚本的 RELEASE_VERSION，用来逐项验证
+# 清单、Python、脏树等其余前置门槛。
 FUTURE="$G/future"
 mk_src "$FUTURE"
-/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 1.0.0' "$FUTURE/Info.plist"
-printf 'let appVersion = "1.0.0"\n' > "$FUTURE/Sources/AIQuotaBar/main.swift"
+/usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $SCRIPT_RELEASE_VERSION" "$FUTURE/Info.plist"
+printf 'let appVersion = "%s"\n' "$SCRIPT_RELEASE_VERSION" > "$FUTURE/Sources/AIQuotaBar/main.swift"
 mkdir -p "$FUTURE/Scripts" "$FUTURE/Resources"
 # 合成占位符只为到达 make 的故意失败点；不执行 Python、不渲染。
 : > "$FUTURE/Scripts/generate-installer-layout.py"
@@ -550,10 +563,21 @@ commit_fixture() (
 )
 ( cd "$FUTURE" && git init -q . )
 commit_fixture
-if [[ $PLIST_VERSION != 1.0.0 ]]; then
-  run_check_in "$G/clean" "非 v1.0.0 不可实际打包" 66 --output "$TMP/not-v1"
+# 非目标版本的独立合成树（0.9.9，干净提交、版本自洽）：无论当前仓库是不是正式版树，
+# 都实跑一次“非目标发布版本不可实际打包”，并核对拒绝原因确实是版本门而不是别的前置条件。
+OFFTARGET="$G/off-target"
+mk_src "$OFFTARGET"
+/usr/libexec/PlistBuddy -c 'Set :CFBundleShortVersionString 0.9.9' "$OFFTARGET/Info.plist"
+printf 'let appVersion = "0.9.9"\n' > "$OFFTARGET/Sources/AIQuotaBar/main.swift"
+( cd "$OFFTARGET" && git init -q . && git add -A \
+  && git -c user.name=t -c user.email=t@example.invalid commit -qm off-target )
+off_out=$( cd "$OFFTARGET" && "$SCRIPT_ABS" --output "$TMP/not-target" 2>&1 ); off_rc=$?
+if (( off_rc == 66 )) && print -r -- "$off_out" | grep -qF "仅构建 v$SCRIPT_RELEASE_VERSION"; then
+  ok "非目标发布版本（0.9.9）不可实际打包（退出码 66，版本门拒绝）"
+else
+  bad "非目标发布版本应被版本门以 66 拒绝，实际 $off_rc — ${off_out//$'\n'/ / }"
 fi
-run_check_in "$FUTURE" "v1.0.0 缺批准清单时拒绝实际打包" 66 --output "$TMP/no-policy"
+run_check_in "$FUTURE" "v$SCRIPT_RELEASE_VERSION 缺批准清单时拒绝实际打包" 66 --output "$TMP/no-policy"
 run_check_in "$FUTURE" "无清单仍可进行只读 --check" 0 --check --output "$TMP/no-policy-check"
 printf 'F|Contents/../outside\n' > "$FUTURE/Scripts/release-bundle.manifest"
 commit_fixture

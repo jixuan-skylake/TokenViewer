@@ -1,12 +1,19 @@
 import Foundation
 
+/// 趋势图的数据来源。`allCases` 的顺序就是弹窗里开关与图例的排列顺序；
+/// rawValue 同时用作偏好键后缀和 `HistoryLocalProvider` 对账值，已发布的值不得改名。
 enum UsageTrendSource: String, CaseIterable, Hashable, Sendable {
     case claude, codex
+    /// Antigravity 本机会话日志。与另外两项相同：只有用户在“用量”页手动勾选后才读取，
+    /// 偏好键 `usageTrend.enabled.antigravity` 默认不存在即视为未启用。
+    case antigravity
 
+    /// 产品名原样显示，不随界面语言翻译。
     var title: String {
         switch self {
         case .claude: return "Claude Code"
         case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
         }
     }
 
