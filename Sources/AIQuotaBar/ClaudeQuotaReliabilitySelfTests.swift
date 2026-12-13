@@ -7,7 +7,7 @@ import Security
 // - 不访问真实钥匙串（凭据来源注入 `keychain` 闭包，生产 `SecItemCopyMatching` 从不在这里被调用）；
 // - 不读真实 `~/.claude`（`home` 指向合成路径，文件读取注入闭包；唯一的真实文件测试只在本进程临时目录里自建）；
 // - 不联网（传输层注入闭包，按脚本返回合成应答）；
-// - 时钟可控（注入 `now`），覆盖 5 分钟节流、429 退避、60 秒钥匙串退避与重置点跨越。
+// - 时钟可控（注入 `now`），覆盖 5 分钟节流、429 退避、30 分钟钥匙串退避（及用户主动重置）与重置点跨越。
 enum ClaudeQuotaReliabilitySelfTests {
     @MainActor static func run(_ reporter: TestReporter) {
         testPassiveConvergence(reporter)
@@ -152,7 +152,8 @@ enum ClaudeQuotaReliabilitySelfTests {
                        ClaudeOAuthQuota.configDirectory(environment: ["CLAUDE_CONFIG_DIR": "~/.claude-work"], home: home).path,
                        "/Users/synthetic/.claude-work")
 
-        let valid = credential(["accessToken": syntheticToken, "expiresAt": nowMs + 3_600_000, "subscriptionType": "max"])
+        // 有效期 1 天：后面的文件回退用例为避开 30 分钟钥匙串退避，时钟会走到 4000 秒以后。
+        let valid = credential(["accessToken": syntheticToken, "expiresAt": nowMs + 86_400_000, "subscriptionType": "max"])
         reporter.equal("有效凭据取出令牌", ClaudeOAuthQuota.accessToken(fromCredentialData: valid, nowMs: nowMs), syntheticToken)
         reporter.check("过期 expiresAt 自动跳过", ClaudeOAuthQuota.accessToken(
             fromCredentialData: credential(["accessToken": syntheticToken, "expiresAt": nowMs - 1]), nowMs: nowMs) == nil)
@@ -164,7 +165,7 @@ enum ClaudeQuotaReliabilitySelfTests {
         reporter.check("expiresAt 不是数字时拒绝", ClaudeOAuthQuota.accessToken(
             fromCredentialData: credential(["accessToken": syntheticToken, "expiresAt": "soon"]), nowMs: nowMs) == nil)
 
-        // 钥匙串被拒绝：60 秒内不再访问，期间只走文件回退。
+        // 钥匙串被拒绝：30 分钟内后台不再访问（R1：原 60 秒短于 5 分钟自动刷新周期），期间只走文件回退。
         var keychainCalls = 0
         var filePaths: [String] = []
         var keychainAnswer = ClaudeOAuthQuota.KeychainResult.failed(errSecAuthFailed)
@@ -172,23 +173,32 @@ enum ClaudeQuotaReliabilitySelfTests {
         let source = ClaudeCredentialSource(environment: { [:] }, home: home,
                                             keychain: { _ in keychainCalls += 1; return keychainAnswer },
                                             file: { filePaths.append($0.path); return fileAnswer })
+        reporter.equal("钥匙串退避时长为 30 分钟", ClaudeOAuthQuota.keychainBackoff, 1800)
         reporter.check("钥匙串拒绝且无文件时返回 nil", source.accessToken(now: nowDate) == nil)
-        _ = source.accessToken(now: nowDate.addingTimeInterval(30))
-        _ = source.accessToken(now: nowDate.addingTimeInterval(59))
-        reporter.equal("拒绝后 60 秒内不重复读取钥匙串（杜绝连续弹窗）", keychainCalls, 1)
+        // 模拟两轮 5 分钟自动刷新，以及退避结束前 1 秒。
+        _ = source.accessToken(now: nowDate.addingTimeInterval(300))
+        _ = source.accessToken(now: nowDate.addingTimeInterval(1_799))
+        reporter.equal("拒绝后 30 分钟内后台刷新不重复读取钥匙串（不反复弹系统确认框）", keychainCalls, 1)
         reporter.equal("退避期间仍可回退凭据文件", filePaths, Array(repeating: "/Users/synthetic/.claude/.credentials.json", count: 3))
-        _ = source.accessToken(now: nowDate.addingTimeInterval(61))
-        reporter.equal("60 秒后才再次尝试钥匙串", keychainCalls, 2)
+        _ = source.accessToken(now: nowDate.addingTimeInterval(1_801))
+        reporter.equal("30 分钟后才再次尝试钥匙串", keychainCalls, 2)
+        // 第 2 次又被拒绝，退避重新计到 1801 + 1800 秒；用户主动操作重置后应立即可重试。
+        _ = source.accessToken(now: nowDate.addingTimeInterval(1_900))
+        let pausedAgain = keychainCalls
+        source.resetKeychainBackoff()
+        _ = source.accessToken(now: nowDate.addingTimeInterval(1_901))
+        reporter.check("用户主动重置退避后立即重试钥匙串", pausedAgain == 2 && keychainCalls == 3)
 
         keychainCalls = 0
         keychainAnswer = .notFound
         fileAnswer = valid
-        let fallback = source.accessToken(now: nowDate.addingTimeInterval(200))
-        _ = source.accessToken(now: nowDate.addingTimeInterval(201))
+        source.resetKeychainBackoff()
+        let fallback = source.accessToken(now: nowDate.addingTimeInterval(4_000))
+        _ = source.accessToken(now: nowDate.addingTimeInterval(4_001))
         reporter.check("钥匙串条目不存在时安静回退文件，且不记退避", fallback == syntheticToken && keychainCalls == 2)
 
         keychainAnswer = .found(credential(["accessToken": syntheticToken, "expiresAt": nowMs - 1]))
-        reporter.check("钥匙串里的凭据已过期时不改用文件里的另一份", source.accessToken(now: nowDate.addingTimeInterval(300)) == nil)
+        reporter.check("钥匙串里的凭据已过期时不改用文件里的另一份", source.accessToken(now: nowDate.addingTimeInterval(4_100)) == nil)
 
         // 真实文件读取只在本进程临时目录里自建合成文件，验证 O_NOFOLLOW 与属主/类型检查。
         let folder = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("TV111-cred-\(getpid())", isDirectory: true)
@@ -277,6 +287,7 @@ enum ClaudeQuotaReliabilitySelfTests {
         private var clock: Date
         private var replies: [Result<(Int, [String: String], Data), URLError>] = []
         private var reads = 0
+        private var resets = 0
         private var sent: [URLRequest] = []
         private var flags: (enabled: Bool, environment: [String: String], token: String?) =
             (true, [:], ClaudeQuotaReliabilitySelfTests.syntheticToken)
@@ -284,6 +295,7 @@ enum ClaudeQuotaReliabilitySelfTests {
         init(now: Date) { clock = now }
         var now: Date { lock.withLock { clock } }
         var tokenReads: Int { lock.withLock { reads } }
+        var keychainResets: Int { lock.withLock { resets } }
         var requests: [URLRequest] { lock.withLock { sent } }
         var enabled: Bool {
             get { lock.withLock { flags.enabled } }
@@ -317,7 +329,8 @@ enum ClaudeQuotaReliabilitySelfTests {
                       let (status, headers, body) = try reply.get()
                       return (body, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers)!)
                   },
-                  now: { self.now })
+                  now: { self.now },
+                  resetKeychainBackoff: { self.lock.withLock { self.resets += 1 } })
         }
     }
 
@@ -419,6 +432,33 @@ enum ClaudeQuotaReliabilitySelfTests {
         let expiredClient = ClaudeOAuthQuotaClient(dependencies: expired.dependencies())
         reporter.check("凭据过期或为 api 类型（加载器返回 nil）时不联网",
                        blocking { await expiredClient.card(force: true) } == nil && expired.tokenReads == 1 && expired.requests.isEmpty)
+
+        // R1：凭据不可用（例如用户拒绝钥匙串）后，30 秒内后台不再读凭据；用户主动开启 / 一键检测时
+        // 调 resetKeychainBackoff()，同时放开凭据来源的钥匙串暂停与客户端的凭据重试间隔，立即重试。
+        let denied = Harness(now: start)
+        denied.token = nil
+        let deniedClient = ClaudeOAuthQuotaClient(dependencies: denied.dependencies())
+        _ = blocking { await deniedClient.card(force: true) }
+        denied.advance(10)
+        _ = blocking { await deniedClient.card(force: true) }
+        let readsWhileBlocked = denied.tokenReads
+        blocking { await deniedClient.resetKeychainBackoff() }
+        denied.token = syntheticToken
+        denied.queue(200, body: usage(at: denied.now))
+        let retried = blocking { await deniedClient.card(force: true) }
+        reporter.equal("凭据不可用后 30 秒内后台不重复读取凭据", readsWhileBlocked, 1)
+        reporter.check("用户主动重置后立即重读凭据并取得读数",
+                       denied.keychainResets == 1 && denied.tokenReads == 2 && denied.requests.count == 1 && retried?.status == .ok)
+
+        // 重置只放开凭据这一道闸：429 退避与联网下限不受影响，反复点击不能绕过服务端限流。
+        let throttled = Harness(now: start)
+        throttled.queue(429, headers: ["Retry-After": "600"])
+        let throttledClient = ClaudeOAuthQuotaClient(dependencies: throttled.dependencies())
+        _ = blocking { await throttledClient.card(force: true) }
+        throttled.advance(60)
+        blocking { await throttledClient.resetKeychainBackoff() }
+        _ = blocking { await throttledClient.card(force: true) }
+        reporter.check("重置钥匙串退避不会放开 429 退避", throttled.requests.count == 1 && throttled.tokenReads == 1)
 
         // 并发刷新共享同一个进行中的请求。
         let burst = Harness(now: start)

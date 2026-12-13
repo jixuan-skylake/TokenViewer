@@ -4077,12 +4077,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     /// v1.1.1「后台主动刷新 Claude 额度」开关：写入偏好后立即刷新一次。
-    /// 开启：本轮刷新经 `LocalQuota.readClaudeCombined` 取主动卡片（首次无缓存，直接联网一次）。
+    /// 开启：先重置钥匙串 30 分钟退避（用户主动操作可立即重试，R1），本轮刷新经
+    /// `LocalQuota.readClaudeCombined` 取主动卡片（首次无缓存，直接联网一次）。
     /// 关闭：先清除内存中的主动缓存，再刷新回纯被动视图；之后不再读凭据、不再联网。
     private func setClaudeBackgroundRefresh(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: ClaudeOAuthQuota.enabledKey)
         Task { @MainActor [weak self] in
-            if !enabled { await ClaudeOAuthQuotaClient.shared.clearCache() }
+            if enabled { await ClaudeOAuthQuotaClient.shared.resetKeychainBackoff() }
+            else { await ClaudeOAuthQuotaClient.shared.clearCache() }
             self?.refresh(trigger: .manual)
         }
     }
@@ -4320,7 +4322,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Task { @MainActor [weak self] in
             let (local, desktop) = await Task.detached(priority: .userInitiated) {
                 let desktop = includeAntigravity ? Self.detectAntigravity(allowDesktop: true) : nil
-                // 一键检测属于用户主动操作：主动通道允许 30 秒最小间隔（force），常规后台仍守 5 分钟。
+                // 一键检测属于用户主动操作：主动通道允许 30 秒最小间隔（force），常规后台仍守 5 分钟；
+                // 开关开启时先重置钥匙串 30 分钟退避，让这次点击能立即重新请求系统授权（R1）。
+                if ClaudeOAuthQuota.isEnabled() { await ClaudeOAuthQuotaClient.shared.resetKeychainBackoff() }
                 let claude = await LocalQuota.readClaudeCombined(metric: metric, force: true)
                 let cards = [claude, LocalQuota.readCodex()].compactMap { $0 }
                 return (cards, desktop)

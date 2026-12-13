@@ -20,7 +20,8 @@ import Security
 //   解析顶层 `five_hour` / `seven_day` 的 `utilization`（0–100 已用百分比）与 `resets_at`（ISO-8601）。
 //   429 时它只标记"受限"，没有节流缓存；钥匙串读超时后暂停 30 分钟。
 // - 取舍：**独立实现**，不复制 Pulse 代码。沿用同一端点、请求头与凭据查找顺序这些"事实"，
-//   改动点：①钥匙串用原生 `SecItemCopyMatching`（零子进程），拒绝/出错后只做 60 秒内存退避，避免连续弹窗；
+//   改动点：①钥匙串用原生 `SecItemCopyMatching`（零子进程），拒绝/出错后做 30 分钟内存退避，后台刷新期间不再弹窗；用户主动开启开关或点「一键检测并接入」时
+//   先重置退避、立即可重试（R1）；
 //   ②支持 `CLAUDE_CONFIG_DIR` 的服务名后缀（对标 Claude Code 2.x 与 claude-hud 旧版实现：规范化路径的
 //   SHA-256 前 8 位十六进制）；③凭据文件按 `O_NOFOLLOW` 只读打开并校验属主/类型/大小；④5 分钟节流、
 //   429 指数退避与 `lastGood` 兜底；⑤非官方 `ANTHROPIC_BASE_URL` 直接跳过；⑥拒绝 HTTP 重定向，防止
@@ -49,8 +50,10 @@ enum ClaudeOAuthQuota {
     static let rateLimitSteps: [TimeInterval] = [60, 120, 240, 300]
     /// `Retry-After` 的采纳范围：至少 30 秒（防止 0 秒导致连续请求），至多 1 小时（防止异常值永久停用）。
     static let retryAfterRange: ClosedRange<TimeInterval> = 30...3600
-    /// 钥匙串被拒绝或出错后的内存退避：60 秒内绝不再次访问钥匙串，杜绝连续弹窗。
-    static let keychainBackoff: TimeInterval = 60
+    /// 钥匙串被拒绝或出错后的内存退避：30 分钟内后台刷新绝不再次访问钥匙串。
+    /// R1（Gemini 4 Carbon 终审）：原 60 秒短于 5 分钟自动刷新周期，等于每轮刷新都可能再弹一次系统确认框；
+    /// 改为 1800 秒后，只有用户主动操作（`resetKeychainBackoff()`）才会提前重试。
+    static let keychainBackoff: TimeInterval = 1800
     /// 应答体与凭据数据的体积上限。
     static let maxBytes = 64 * 1024
     private static let clockSkew: TimeInterval = 60
@@ -292,7 +295,7 @@ enum ClaudeOAuthQuota {
     }
 }
 
-// MARK: - 凭据来源（钥匙串优先 + 文件回退 + 60 秒失败退避）
+// MARK: - 凭据来源（钥匙串优先 + 文件回退 + 30 分钟失败退避，用户主动操作可重置）
 
 /// 只保存"钥匙串暂停到何时"这一个时间戳，不保存任何凭据。用锁保护，可被多个刷新任务共享。
 final class ClaudeCredentialSource: @unchecked Sendable {
@@ -319,7 +322,7 @@ final class ClaudeCredentialSource: @unchecked Sendable {
     /// 返回本次可用的访问令牌（调用方只能当局部变量用）。
     /// - 钥匙串找到数据：以它为准（过期 / `api` 类型即返回 nil，不再混用文件里的另一份凭据）。
     /// - 所有候选服务名都 `errSecItemNotFound`：安静回退凭据文件，不记退避。
-    /// - 被拒绝或其它错误：记录 60 秒退避并回退凭据文件；退避期内完全不访问钥匙串。
+    /// - 被拒绝或其它错误：记录 30 分钟退避并回退凭据文件；退避期内完全不访问钥匙串。
     func accessToken(now: Date) -> String? {
         let variables = environment()
         let nowMs = now.timeIntervalSince1970 * 1000
@@ -340,6 +343,12 @@ final class ClaudeCredentialSource: @unchecked Sendable {
         let path = ClaudeOAuthQuota.configDirectory(environment: variables, home: home).appendingPathComponent(".credentials.json")
         return file(path).flatMap { ClaudeOAuthQuota.accessToken(fromCredentialData: $0, nowMs: nowMs) }
     }
+
+    /// 用户主动操作（勾选开启 / 一键检测并接入）时调用：清除钥匙串暂停，下一次读取立即可以再问一次系统。
+    /// 后台自动刷新从不调用它，因此拒绝后的 30 分钟内后台不会再弹窗。
+    func resetKeychainBackoff() {
+        lock.withLock { keychainPausedUntil = nil }
+    }
 }
 
 // MARK: - 串行化的刷新状态机
@@ -356,6 +365,8 @@ actor ClaudeOAuthQuotaClient {
         var accessToken: @Sendable (Date) -> String?
         var transport: Transport
         var now: @Sendable () -> Date
+        /// 清除凭据来源的钥匙串暂停（生产里转给 `ClaudeCredentialSource.resetKeychainBackoff()`）。
+        var resetKeychainBackoff: @Sendable () -> Void
 
         static let production: Dependencies = {
             let credentials = ClaudeCredentialSource()
@@ -363,7 +374,8 @@ actor ClaudeOAuthQuotaClient {
                                 environment: { ProcessInfo.processInfo.environment },
                                 accessToken: { credentials.accessToken(now: $0) },
                                 transport: ClaudeOAuthQuota.productionTransport,
-                                now: { Date() })
+                                now: { Date() },
+                                resetKeychainBackoff: { credentials.resetKeychainBackoff() })
         }()
     }
 
@@ -372,7 +384,11 @@ actor ClaudeOAuthQuotaClient {
     private let dependencies: Dependencies
     private var lastGood: (windows: [ClaudeOAuthQuota.Window], fetchedAt: Date)?
     private var lastRequestAt: Date?
+    /// 429、网络错误、5xx、坏应答的退避：用户主动操作也不能清除，防止反复点击绕过服务端限流。
     private var backoffUntil: Date?
+    /// 凭据不可用（钥匙串拒绝、凭据过期、文件缺失）后的 30 秒重试间隔；与上面的网络退避分开，
+    /// 这样 `resetKeychainBackoff()` 只放开凭据这一道闸。
+    private var credentialRetryAt: Date?
     private var rateLimitStreak = 0
     private var inFlight: Task<QuotaCard?, Never>?
 
@@ -399,6 +415,13 @@ actor ClaudeOAuthQuotaClient {
         lastGood = nil
     }
 
+    /// 用户主动开启开关或点「一键检测并接入」时调用（R1）：清除钥匙串 30 分钟暂停与凭据 30 秒重试间隔，
+    /// 让这次主动操作立即可以重新读取凭据。429 / 网络退避与"两次联网至少间隔 30 秒"的下限保持不变。
+    func resetKeychainBackoff() {
+        credentialRetryAt = nil
+        dependencies.resetKeychainBackoff()
+    }
+
     private func resolve(force: Bool) async -> QuotaCard? {
         let now = dependencies.now()
         guard ClaudeOAuthQuota.officialEndpointAllowed(environment: dependencies.environment()) else { return nil }
@@ -409,11 +432,13 @@ actor ClaudeOAuthQuotaClient {
         }
         if let until = backoffUntil, now < until { return reused(now: now) }
         if let last = lastRequestAt, now.timeIntervalSince(last) < ClaudeOAuthQuota.forcedTTL { return reused(now: now) }
+        if let retry = credentialRetryAt, now < retry { return reused(now: now) }
         // 令牌只活在这个局部常量里：拼进本次请求后随函数返回一起释放。
         guard let token = dependencies.accessToken(now) else {
-            backoffUntil = now.addingTimeInterval(ClaudeOAuthQuota.errorBackoff)
+            credentialRetryAt = now.addingTimeInterval(ClaudeOAuthQuota.errorBackoff)
             return reused(now: now)
         }
+        credentialRetryAt = nil
         lastRequestAt = now
         let outcome: (data: Data, response: HTTPURLResponse)?
         do { outcome = try await dependencies.transport(ClaudeOAuthQuota.makeRequest(token: token)) } catch { outcome = nil }
