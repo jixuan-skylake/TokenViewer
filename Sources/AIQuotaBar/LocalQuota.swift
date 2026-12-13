@@ -243,13 +243,14 @@ enum LocalQuota {
         }) else { return nil }
 
         let receipt = best.receipt
-        let progress = passiveSpecs.compactMap { spec in
-            best.values[spec.key].map { progress(spec.metric.label, value: $0, receivedAt: receipt.receivedAt) }
+        // 显式使用 Self.progress 并避免局部变量同名，兼容 GitHub Actions 旧版 Swift 编译器名称解析。
+        let items = passiveSpecs.compactMap { spec in
+            best.values[spec.key].map { Self.progress(spec.metric.label, value: $0, receivedAt: receipt.receivedAt) }
         }
         return QuotaCard(provider: ChromeTargetKind.claude.providerName, headline: claudeLabel,
                          details: ["接收于 \(Formatters.date(Date(timeIntervalSince1970: Double(receipt.receivedAt))))",
                                    "状态栏被动上报，可能延迟；账号身份与浏览器未核对。"],
-                         status: .warning, remainingUSD: nil, statusBarHint: nil, progress: progress,
+                         status: .warning, remainingUSD: nil, statusBarHint: nil, progress: items,
                          note: "收到上报不代表刚从服务端更新；账号未核验", quotaSourceLabel: claudeLabel)
     }
 
