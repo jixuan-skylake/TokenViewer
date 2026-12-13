@@ -22,9 +22,9 @@ The screenshots use synthetic demo data, not real account usage.
 
 ## Download and install
 
-**1.1.0 (build 52)** is the current stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.0); it is not distributed through the Mac App Store. The first stable release was 1.0.0 (build 50).
+**1.1.1 (build 53)** is the current stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.1); it is not distributed through the Mac App Store. The first stable release was 1.0.0 (build 50).
 
-Version 1.1.0 includes English and Simplified Chinese. Choose a language in Settings or follow the system language; quit and reopen TokenViewer to apply the change.
+Version 1.1.1 includes English and Simplified Chinese. Choose a language in Settings or follow the system language; quit and reopen TokenViewer to apply the change.
 
 - The installer supports **Apple Silicon (arm64)** only. **macOS 13.0** is the deployment target, not a claim of testing on every supported macOS version. There is no Intel or Universal installer.
 - Download the DMG and `SHA256SUMS` from the same release. Put them in the same directory and run:
@@ -48,7 +48,7 @@ Version 0.2.18 (build 20) was the first public installer under the former name. 
 | Display | Source and limits |
 | --- | --- |
 | Codex subscription quota | Uses the local Codex App Server and the existing client login. The installed app needs an executable Node.js at `/opt/homebrew/bin/node` or `/usr/local/bin/node` for quota reads. Local token history does not depend on Node.js. Quota, Credits, and local tokens are distinct metrics. |
-| Claude Code subscription quota | Reads opt-in local status-line reports. Receipt time is not the server refresh time. Without a usable recent report, quota is shown as unavailable. |
+| Claude Code subscription quota | By default, reads opt-in local status-line reports. Receipt time is not the server refresh time; a reading is kept until its quota window resets. With several terminals open, the deepest usage within the same window wins; readings from two different account windows are shown as unavailable. You can turn on **Refresh Claude quota in the background** in **Settings → Quota Sources** (off by default): it reuses the Claude Code sign-in on this Mac, asks Claude about every 5 minutes, keeps the last reading while limited, and is skipped when a third-party gateway is configured. |
 | Antigravity quota | Reads from a compatible official local CLI. Group and window labels reflect what the source actually returns. |
 | Kimi Code quota | In Settings → Kimi Code / DSH, locate the CLI, check the detected Node and Kimi Code paths, then explicitly opt in. Supports the official npm Kimi Code CLI 2.8.1 with native Node.js 22.19.0 or later. TokenViewer does not install it, sign in for you, attest to its download origin, or read Kimi Work membership points. |
 | DeepSeek Harness wallet preview | Supports the verified desktop build `0.2.2-rc.5`. Manually install the extension, run `/tokenviewer-wallet` in DSH, and enable manual reading in TokenViewer. Local receipts expire after 15 minutes. This is not an automatically refreshed DeepSeek API wallet or a token count. |

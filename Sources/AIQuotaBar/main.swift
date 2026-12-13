@@ -36,7 +36,7 @@ private let storageName = "AIQuotaBar"
 /// 　  网址契约、实例定址、逐事件身份、预算、稳定 ID、reload / 就绪等待与节能行为均未改动。
 /// 0.2.19 / build 21：新增真实展开态图标 U+E027，保留 U+E02A；字段边界与缺值行为不变。
 /// 0.2.20 / build 22：兼容 2026-12-02 实测周标题图标 U+F003，其余字段与权限不变。
-let appVersion = "1.1.0"
+let appVersion = "1.1.1"
 private let keychainService = "AIQuotaBar"
 
 struct AppConfig: Codable {
@@ -1988,7 +1988,8 @@ final class QuotaCollector {
         async let codex = codexLocalUsageCard()
         async let claudeCode = claudeCodeLocalUsageCard()
         async let localCodex = LocalQuota.readCodex()
-        async let localClaude = LocalQuota.readClaude(metric: claudeMetric)
+        // v1.1.1：开关关闭时只读被动通道；开启时由 readClaudeCombined 组合主动 + 被动并整卡择优。
+        async let localClaude = LocalQuota.readClaudeCombined(metric: claudeMetric)
         let (codexQuota, claudeQuota) = await (localCodex, localClaude)
         var cards = LocalQuota.chooseCards(codex: codexQuota, claude: claudeQuota, web: [],
                                            targets: [], metric: claudeMetric)
@@ -1996,7 +1997,7 @@ final class QuotaCollector {
         cards.append(await claudeCode)
         return Snapshot(updatedAt: Date(), cards: cards, diagnosticsLines: [
             "本机 Codex：\(codexQuota == nil ? "不可用" : "已返回")",
-            "本机 Claude：\(claudeQuota == nil ? "无合格的近期上报" : "被动上报，可能滞后")"
+            "本机 Claude：\(claudeQuota == nil ? "无合格的近期上报" : (claudeQuota?.quotaSourceLabel == ClaudeOAuthQuota.sourceLabel ? "后台主动刷新" : "被动上报，可能滞后"))"
         ])
     }
 
@@ -3866,7 +3867,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             quotaSourcePane = QuotaSetupWindow(host: controller, verify: { [weak self] in self?.checkLocalSources() },
                readAntigravity: { [weak self] in self?.readAntigravityFromSetup() },
                readAntigravityDesktop: { [weak self] in self?.readAntigravityFromSetup(desktopOnly: true) },
-               showGuide: { [weak self] in self?.showQuotaSetup() })
+               showGuide: { [weak self] in self?.showQuotaSetup() },
+               setClaudeBackground: { [weak self] in self?.setClaudeBackgroundRefresh($0) })
             kimiDSHPane = KimiDSHSourcePane(
                 host: controller,
                 connectKimi: { [weak self] in self?.connectKimiCode() },
@@ -4072,6 +4074,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         dshExpiryAt = nil
         rebuildMenu()
         updateQuotaSetup()
+    }
+
+    /// v1.1.1「后台主动刷新 Claude 额度」开关：写入偏好后立即刷新一次。
+    /// 开启：先重置钥匙串 30 分钟退避（用户主动操作可立即重试，R1），本轮刷新经
+    /// `LocalQuota.readClaudeCombined` 取主动卡片（首次无缓存，直接联网一次）。
+    /// 关闭：先清除内存中的主动缓存，再刷新回纯被动视图；之后不再读凭据、不再联网。
+    private func setClaudeBackgroundRefresh(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: ClaudeOAuthQuota.enabledKey)
+        Task { @MainActor [weak self] in
+            if enabled { await ClaudeOAuthQuotaClient.shared.resetKeychainBackoff() }
+            else { await ClaudeOAuthQuotaClient.shared.clearCache() }
+            self?.refresh(trigger: .manual)
+        }
     }
 
     private func setDSHWalletEnabled(_ enabled: Bool) {
@@ -4307,7 +4322,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         Task { @MainActor [weak self] in
             let (local, desktop) = await Task.detached(priority: .userInitiated) {
                 let desktop = includeAntigravity ? Self.detectAntigravity(allowDesktop: true) : nil
-                let cards = [LocalQuota.readClaude(metric: metric), LocalQuota.readCodex()].compactMap { $0 }
+                // 一键检测属于用户主动操作：主动通道允许 30 秒最小间隔（force），常规后台仍守 5 分钟；
+                // 开关开启时先重置钥匙串 30 分钟退避，让这次点击能立即重新请求系统授权（R1）。
+                if ClaudeOAuthQuota.isEnabled() { await ClaudeOAuthQuotaClient.shared.resetKeychainBackoff() }
+                let claude = await LocalQuota.readClaudeCombined(metric: metric, force: true)
+                let cards = [claude, LocalQuota.readCodex()].compactMap { $0 }
                 return (cards, desktop)
             }.value
             guard let self else { return }
@@ -5288,6 +5307,8 @@ enum SelfTest {
         // （只在 /private/tmp 下自建的合成 brain 目录里读写，不触碰真实 ~/.gemini）。
         AntigravityUsageTrendSelfTests.run(reporter)
         testLocalQuota(reporter)
+        // v1.1.1：Claude 被动多终端收敛、可选后台主动刷新（凭据/节流/退避/兜底）、双通道融合与设置页开关（全部离线合成）。
+        ClaudeQuotaReliabilitySelfTests.run(reporter)
         reporter.equal("额度顺序移动、持久化和恢复默认", QuotaProviderOrder.selfTest(), [])
         reporter.equal("浮条详细指标可点击选择", QuotaRailDetail.metricSelectionSelfTest(), [])
         let orderDomain = "com.local.aiquotabar.selftest.order.\(UUID().uuidString)"
@@ -5667,14 +5688,19 @@ enum SelfTest {
         reporter.check("Codex 拒绝过期重置",
                        LocalQuota.codexCard(from: receipt("codex-app-server", weeklyReset: now), now: now) == nil)
         reporter.check("Codex 不接受 Claude 上报", LocalQuota.codexCard(from: receipt(), now: now) == nil)
-        reporter.check("丢弃已过期 Claude 被动读数", claude([receipt(age: 46 * 60)]) == nil)
+        // v1.1.1：保鲜期由 resetsAt 决定，46 分钟未说话但未到重置点的读数保留（旧版在此整卡清零显示 —）。
+        reporter.equal("超过 45 分钟未说话但 resetsAt > now 仍稳定保留读数",
+                       claude([receipt(age: 46 * 60)])?.progress.first?.valueText, "91%")
+        reporter.check("过期 resetsAt <= now 丢弃", claude([receipt(weeklyReset: now)]) == nil)
         reporter.check("丢弃未来的接收时间", claude([receipt(age: -60)]) == nil)
         let passive = claude([receipt(age: 30, weekly: 88), receipt(age: 15, weekly: 91)])
-        reporter.equal("同一重置周期差三点时使用单份最新合格上报", passive?.progress.first?.valueText, "91%")
+        reporter.equal("同一重置周期取剩余更少（服务端进度更新）的单份上报", passive?.progress.first?.valueText, "88%")
         let latestPartial = claude([receipt(age: 30, weekly: 90, session: 80), receipt(age: 15, weekly: 91)])
-        reporter.equal("选中指标可用时不为跨指标完整性退回旧会话", latestPartial?.progress.map(\.valueText), ["91%"])
+        reporter.equal("90% 双指标快照消耗更深时整份输出，不与 91% 拼接", latestPartial?.progress.map(\.valueText), ["90%", "80%"])
         reporter.check("不同重置周期不合并", claude([receipt(), receipt(weeklyReset: now + 600)]) == nil)
-        reporter.check("同周期差距超过三点拒绝", claude([receipt(weekly: 80), receipt()]) == nil)
+        reporter.equal("闲置终端晚重绘旧高值（80%/70% vs 68%）准确选出 68%",
+                       claude([receipt(age: 1750, weekly: 80), receipt(age: 300, weekly: 70), receipt(age: 3, weekly: 68)])?
+                           .progress.first?.valueText, "68%")
         let steady = claude([receipt(age: 12, weekly: 91, session: 68),
                              receipt(age: 30, weekly: 92, session: 90),
                              receipt(age: 22, weekly: 91, session: 80)])
@@ -5683,14 +5709,18 @@ enum SelfTest {
         let rebound = claude([receipt(age: 30, weekly: 92, session: 90),
                                receipt(age: 22, weekly: 91, session: 68),
                                receipt(age: 12, weekly: 91, session: 78)])
-        reporter.equal("同窗口大幅分歧且额度反升仍然隐藏当前会话",
-                       rebound?.progress.map(\.valueText), ["91%"])
+        reporter.equal("会话反升不再整项隐藏：关注周额度时按周额度选整份（同为 91% 取最新）",
+                       rebound?.progress.map(\.valueText), ["91%", "78%"])
+        reporter.equal("关注当前会话时按会话选消耗最深的整份",
+                       claude([receipt(age: 30, weekly: 92, session: 90), receipt(age: 22, weekly: 91, session: 68),
+                               receipt(age: 12, weekly: 91, session: 78)], metric: .currentSession)?.progress.map(\.valueText),
+                       ["91%", "68%"])
         let tied = claude([receipt(age: 20, weekly: 91, session: 90),
                             receipt(age: 20, weekly: 91, session: 68)])
-        reporter.equal("同秒相互矛盾的上报不可按顺序推断", tied?.progress.map(\.valueText), ["91%"])
+        reporter.equal("同秒相互矛盾的上报按另一窗口消耗更深做确定性兜底，与顺序无关", tied?.progress.map(\.valueText), ["91%", "68%"])
         let noWeeklyAnchor = claude([receipt(age: 30, weekly: nil, session: 90),
                                       receipt(age: 20, weekly: 91, session: 68)])
-        reporter.equal("没有一致周窗口的会话不能放宽判定", noWeeklyAnchor?.progress.map(\.valueText), ["91%"])
+        reporter.equal("缺周额度的快照不参与候选，选含周额度的整份", noWeeklyAnchor?.progress.map(\.valueText), ["91%", "68%"])
         let newestWithoutSession = claude([receipt(age: 30, weekly: 92, session: 90),
                                           receipt(age: 20, weekly: 91, session: 68),
                                           receipt(age: 10, weekly: 91)])
@@ -6535,8 +6565,16 @@ if CommandLine.arguments.contains("--kd-self-test") {
 }
 
 if CommandLine.arguments.contains("--local-quota-diagnostics") {
+    // 与生产同一入口：开关关闭时只读被动快照；开启时组合主动通道（只输出可见百分比与来源标签，不含任何凭据）。
+    let claudeEntry = DispatchSemaphore(value: 0)
+    nonisolated(unsafe) var claudeCard: QuotaCard?
+    Task.detached {
+        claudeCard = await LocalQuota.readClaudeCombined(metric: .allModels, force: true)
+        claudeEntry.signal()
+    }
+    claudeEntry.wait()
     let entries: [(String, QuotaCard?)] = [
-        ("Codex", LocalQuota.readCodex()), ("Claude", LocalQuota.readClaude(metric: .allModels))
+        ("Codex", LocalQuota.readCodex()), ("Claude", claudeCard)
     ]
     // Keep diagnostics limited to the same visible quota numbers and labels.
     for (name, card) in entries {

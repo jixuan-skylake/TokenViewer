@@ -60,6 +60,9 @@ enum QuotaDisplay {
         switch card.quotaSourceLabel {
         case LocalQuota.codexLabel: return L("source.codex")
         case LocalQuota.claudeLabel: return L("source.claude")
+        // 主动通道：本轮/缓存期内显示"本机 · 自动刷新"；退避期沿用上次成功值时显示"上次 HH:mm"。
+        case ClaudeOAuthQuota.sourceLabel:
+            return card.reusedAt.map { L("source.previousAt", date($0, timeOnly: true)) } ?? L("source.claudeActive")
         case "本机 · 未读取": return L("source.notRead")
         case AntigravityCLIQuota.sourceLabel: return L("source.official")
         case KimiCodeQuota.sourceLabel: return L("source.kimi")

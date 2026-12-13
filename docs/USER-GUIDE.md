@@ -1,4 +1,4 @@
-# TokenViewer v1.1.0
+# TokenViewer v1.1.1
 
 TokenViewer（原 AIQuotaBar）是免费的开源 macOS 菜单栏工具。它把 AI 工具的订阅额度、本机 Token 用量和钱包余额分开显示，不必在多个客户端里反复打开额度页。
 
@@ -24,7 +24,7 @@ TokenViewer（原 AIQuotaBar）是免费的开源 macOS 菜单栏工具。它把
 ## 数据来源和已知限制
 
 - **Codex**：额度使用本机 App Server 和已有登录；需要在 `/opt/homebrew/bin/node` 或 `/usr/local/bin/node` 找到可执行 Node.js。没有 Node 不影响本机 Token 历史。当来源确认周额度为 0，且剩余 Credits 大于 0 时，速览可切换显示 Credits；它们不是 Tokens。
-- **Claude Code**：额度来自已启用的本机状态栏被动上报，可能有延迟；只显示来源实际提供的额度项。没有近期上报时不会猜测或读取网页补齐。
+- **Claude Code**：额度默认来自已启用的本机状态栏被动上报，可能有延迟；只显示来源实际提供的额度项。读数保留到该额度窗口的重置时刻，停手较久也不会提前消失；多个终端同时开着时，取同一周期里消耗最深的那份。可在「设置 → 额度来源」勾选「后台主动刷新 Claude 额度」（默认关闭），复用 Claude Code 在本机的登录约每 5 分钟查询一次；第一次读取时 macOS 可能请你确认是否允许访问该登录信息，拒绝后 30 分钟内后台刷新不会再次询问；重新勾选开关或点「一键检测并接入」可立即重试。没有可用读数时不会猜测或读取网页补齐。
 - **Antigravity**：使用已登录的兼容官方 CLI；额度以 CLI 实际返回的模型组和周期为准，可识别 Gemini 4 Carbon / Neon / Hydrogen 与 Gemini Models 分组。桌面手动读数需要用户授权，不是持续驱动桌面的后台读取。启用本机 Token 趋势后，只统计 `~/.gemini/antigravity/brain` 下每个会话原始步骤记录中已完成的模型回复与上下文压缩请求。
 - **Kimi Code（兼容范围有限）**：在「设置 → Kimi Code / DSH」查找官方 npm CLI，核对路径后手动确认。当前仅支持 Kimi Code CLI `2.8.1` 和原生 Node `22.19.0+` 的受支持安装路径；不包含 Kimi Work 会员积分，不替用户安装或登录。
 - **DeepSeek Harness 钱包（实验）**：仅支持通过校验的桌面版 `0.2.2-rc.5`。在 DSH 中安装扩展并手动运行 `/tokenviewer-wallet`，然后到 TokenViewer「设置 → Kimi Code / DSH」开启「手动读取（预览）」。此开关默认关闭。金额来自本机凭条，15 分钟后不再显示。它不是自动刷新的 DeepSeek API 余额，也不进入百分比浮条。
