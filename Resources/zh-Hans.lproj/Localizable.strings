@@ -318,7 +318,8 @@
 "setup.kimiManual" = "手动查看会员额度";
 "setup.kimiSection" = "Kimi Code（官方 CLI）";
 "setup.local" = "本机额度";
-"setup.localHint" = "Codex 使用官方客户端内的登录；Claude 使用已配置的 Claude Code 本机上报。TokenViewer 不要求你交出密码，也不会读网页。";
+"setup.claudeBackground" = "后台主动刷新 Claude 额度";
+"setup.localHint" = "Codex 使用官方客户端内的登录；Claude 读取 Claude Code 本机上报，开启后台刷新时复用它在本机的登录。不索要密码，也不读网页。";
 "setup.manual" = "手动从桌面读取";
 "setup.noLocal" = "未读到本机额度";
 "setup.noQuota" = "未读到额度";
@@ -344,6 +345,7 @@
 "setup.waiting" = "等待读取";
 "source.at" = "读取于 %@";
 "source.claude" = "本机 · 被动读数";
+"source.claudeActive" = "本机 · 自动刷新";
 "source.codex" = "本机 App Server";
 "source.desktop" = "桌面读取";
 "source.kimi" = "官方 Kimi CLI";

@@ -22,9 +22,9 @@ TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的
 
 ## 下载与安装
 
-**1.1.0（build 52）** 是 TokenViewer 当前的正式版本，通过 [GitHub Release v1.1.0](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.0) 分发，不经 Mac App Store。首个正式版为 1.0.0（build 50）。
+**1.1.1（build 53）** 是 TokenViewer 当前的正式版本，通过 [GitHub Release v1.1.1](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.1) 分发，不经 Mac App Store。首个正式版为 1.0.0（build 50）。
 
-1.1.0 提供简体中文和英文界面，可在设置中选择或跟随系统语言，退出并重新打开后生效。
+1.1.1 提供简体中文和英文界面，可在设置中选择或跟随系统语言，退出并重新打开后生效。
 
 - 仅提供 **Apple Silicon（arm64）** 安装包。**macOS 13.0** 是部署目标，不代表在全部支持系统上逐一做过兼容测试。不提供 Intel 或 Universal 安装包。
 - 在同一 Release 下载 DMG 和 `SHA256SUMS`，放到同一目录，打开 DMG 前先校验：
@@ -48,7 +48,7 @@ TokenViewer（原 AIQuotaBar）是原生 macOS 菜单栏工具，把客户端的
 | 显示内容 | 来源与边界 |
 | --- | --- |
 | Codex 订阅额度 | 使用本机 Codex App Server，采用客户端已有登录；按来源返回的字段显示。安装版需要在 `/opt/homebrew/bin/node` 或 `/usr/local/bin/node` 找到可执行的 Node.js 才能查询订阅额度；两处都找不到时该查询不可用，但不影响 Codex 本机历史 Token 趋势。额度、Credits 和本机 Token 用量不是同一个数。 |
-| Claude Code 订阅额度 | 读取用户已经启用的本机状态栏被动上报。接收时间不等于服务器刷新时间；没有合格近期上报时显示不可用。 |
+| Claude Code 订阅额度 | 默认读取用户已经启用的本机状态栏被动上报：接收时间不等于服务器刷新时间，读数保留到该额度窗口的重置时刻；同时开着多个终端时取同一周期内消耗最深的一份，出现两个不同账号的周期时显示不可用。可在「设置 → 额度来源」勾选「后台主动刷新 Claude 额度」（默认关闭）：复用 Claude Code 在本机的登录，约每 5 分钟向 Claude 官方查询一次，受限时沿用上次读数；使用第三方网关时自动跳过。 |
 | Antigravity 额度 | 可通过兼容的官方本机 CLI 读取；以实际返回的分组和窗口为准。 |
 | Kimi Code 额度 | 在「设置 → Kimi Code / DSH」点「查找 CLI」，核对检测到的 Node 和 Kimi Code 路径，再主动选择「信任并读取」。当前仅支持官方 npm Kimi Code CLI 2.8.1，要求原生 Node 22.19.0 或更新版本。应用不替你安装或登录，不凭本机校验证明下载来源，也不读取 Kimi Work 会员积分。 |
 | DeepSeek Harness 钱包预览 | 仅支持通过校验的 DeepSeek Harness 桌面版 `0.2.2-rc.5`（build 同为 `0.2.2-rc.5`）。按应用指引手动安装扩展，再在 DSH 中手动运行 `/tokenviewer-wallet` 生成本机凭条；TokenViewer 显示未过期凭条，15 分钟后不再显示。不会以后台请求代替操作，也不是 DeepSeek API Key 钱包或 Token 用量。 |

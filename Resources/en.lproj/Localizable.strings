@@ -318,7 +318,8 @@
 "setup.kimiManual" = "View Membership Quota Manually";
 "setup.kimiSection" = "Kimi Code (Official CLI)";
 "setup.local" = "Local Quota";
-"setup.localHint" = "Codex uses the official app sign-in. Claude uses configured local Claude Code reports. TokenViewer does not ask for passwords or read web pages.";
+"setup.claudeBackground" = "Refresh Claude quota in the background";
+"setup.localHint" = "Codex uses the official app sign-in. Claude uses local Claude Code reports; background refresh reuses its sign-in on this Mac. No passwords, no web pages.";
 "setup.manual" = "Read Desktop Manually";
 "setup.noLocal" = "No local quota reading";
 "setup.noQuota" = "No quota reading";
@@ -344,6 +345,7 @@
 "setup.waiting" = "Waiting to read";
 "source.at" = "Read at %@";
 "source.claude" = "Local · Passive report";
+"source.claudeActive" = "Local · Auto-refresh";
 "source.codex" = "Local App Server";
 "source.desktop" = "Desktop reading";
 "source.kimi" = "Official Kimi CLI";

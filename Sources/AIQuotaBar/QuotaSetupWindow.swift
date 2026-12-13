@@ -65,12 +65,16 @@ final class QuotaSetupWindow {
     private var copyPath: NSButton?
     private var antigravityHint: NSTextField?
     private var checkStatus: NSTextField?
+    /// v1.1.1「后台主动刷新 Claude 额度」复选框（默认关闭）。
+    private(set) var claudeBackground: NSButton?
 
     init(host: QuotaSettingsWindow, verify: @escaping () -> Void,
          readAntigravity: @escaping () -> Void = {},
          readAntigravityDesktop: (() -> Void)? = nil,
          openAccessibility: @escaping () -> Void = QuotaSetupWindow.openAccessibilitySettings,
-         showGuide: @escaping () -> Void = {}) {
+         showGuide: @escaping () -> Void = {},
+         claudeBackgroundEnabled: Bool = ClaudeOAuthQuota.isEnabled(),
+         setClaudeBackground: @escaping (Bool) -> Void = { _ in }) {
         self.host = host
         host.buildTab(Self.tabTitle) {
             host.section(L("setup.local"))
@@ -78,6 +82,10 @@ final class QuotaSetupWindow {
             checkStatus = host.addHint(L("setup.existing"))
             host.addLine(claude)
             host.addLine(codex)
+            // 单行原生复选框：不加额外说明段落，保证 560×660 设置窗口在中英文下都不溢出；
+            // 标题不含"网页 / 登录"与技术术语（自测逐项核对）。说明并入下一行 setup.localHint。
+            claudeBackground = host.toggle(L("setup.claudeBackground"), enabled: claudeBackgroundEnabled,
+                                           onChange: setClaudeBackground)
             host.addHint(L("setup.localHint"))
             host.section(L("setup.other"))
             for provider in DesktopProvider.allCases {
