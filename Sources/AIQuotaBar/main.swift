@@ -36,7 +36,7 @@ private let storageName = "AIQuotaBar"
 /// 　  网址契约、实例定址、逐事件身份、预算、稳定 ID、reload / 就绪等待与节能行为均未改动。
 /// 0.2.19 / build 21：新增真实展开态图标 U+E027，保留 U+E02A；字段边界与缺值行为不变。
 /// 0.2.20 / build 22：兼容 2026-12-02 实测周标题图标 U+F003，其余字段与权限不变。
-let appVersion = "1.1.1"
+let appVersion = "1.1.2"
 private let keychainService = "AIQuotaBar"
 
 struct AppConfig: Codable {

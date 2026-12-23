@@ -11,6 +11,7 @@ import Security
 enum ClaudeQuotaReliabilitySelfTests {
     @MainActor static func run(_ reporter: TestReporter) {
         testPassiveConvergence(reporter)
+        testSnapshotDirectoryRetention(reporter)
         testCredentialSource(reporter)
         testActiveParsing(reporter)
         testActiveClient(reporter)
@@ -125,6 +126,125 @@ enum ClaudeQuotaReliabilitySelfTests {
                        ["All models=91%"])
         reporter.check("未来接收时间仍被丢弃", LocalQuota.claudeCard(from: [receipt(age: -60, weekly: 91)].compactMap { $0 },
                                                          now: now, metric: .allModels) == nil)
+    }
+
+    // MARK: 模块 1b：快照目录抗膨胀与有界读取（v1.1.2）
+
+    /// 离线文件系统回归测试：在独立的 `0700` 临时目录下验证 `LocalQuota.readClaude` / `readClaudeSnapshots`
+    /// 面对 >256 份历史累积会话快照、Top-K 修改时间截取、有界目录枚举、安全权限门禁与多目录回退时的精确行为。
+    private static func testSnapshotDirectoryRetention(_ reporter: TestReporter) {
+        reporter.group("Claude 被动额度 · 快照目录超 256 抗膨胀与有界 Top-K 读取（v1.1.2）")
+        let fm = FileManager.default
+        let base = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+            .appendingPathComponent("tv-v112-snapshots-\(UUID().uuidString)", isDirectory: true)
+        defer { try? fm.removeItem(at: base) }
+
+        func makePrivateDir(_ url: URL, mode: Int = 0o700) -> Bool {
+            do {
+                try fm.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: mode])
+                return chmod(url.path, mode_t(mode)) == 0
+            } catch {
+                return false
+            }
+        }
+        func hexName(_ index: Int) -> String { String(format: "%064x.json", index) }
+        func writeSnapshot(in folder: URL, name: String, receivedAt: Int, weekly: Double, weeklyReset: Int,
+                           session: Double? = nil, sessionReset: Int? = nil, mtime: Int, mode: mode_t = 0o600) {
+            var windows: [String: Any] = [
+                "weekly": ["status": "available", "usedPercent": 100 - weekly, "remainingPercent": weekly, "resetsAt": weeklyReset]
+            ]
+            if let session {
+                windows["session"] = ["status": "available", "usedPercent": 100 - session,
+                                      "remainingPercent": session, "resetsAt": sessionReset ?? (receivedAt + 3_600)]
+            }
+            let doc: [String: Any] = [
+                "schemaVersion": 1, "source": "claude-code-statusline", "receivedAt": receivedAt,
+                "freshness": "unverified", "accountBinding": "unverified", "windows": windows
+            ]
+            let fileURL = folder.appendingPathComponent(name)
+            guard let data = try? JSONSerialization.data(withJSONObject: doc) else { return }
+            try? data.write(to: fileURL)
+            _ = chmod(fileURL.path, mode)
+            var times = [timespec(tv_sec: mtime, tv_nsec: 0), timespec(tv_sec: mtime, tv_nsec: 0)]
+            _ = utimensat(AT_FDCWD, fileURL.path, &times, AT_SYMLINK_NOFOLLOW)
+        }
+
+        let trialSnapshots = base
+            .appendingPathComponent("NoBrowserTrial-20261202", isDirectory: true)
+            .appendingPathComponent("snapshots", isDirectory: true)
+        guard makePrivateDir(base),
+              makePrivateDir(base.appendingPathComponent("NoBrowserTrial-20261202", isDirectory: true)),
+              makePrivateDir(trialSnapshots) else {
+            return reporter.check("创建合成 0700 快照目录成功", false)
+        }
+
+        // 1) 真实故障回归：320 个 10 天前早已跨过周重置点的旧会话快照（320 > 256）+ 1 个最新有效快照。
+        let oldTime = now - 10 * 86_400
+        for idx in 1...320 {
+            writeSnapshot(in: trialSnapshots, name: hexName(idx), receivedAt: oldTime + idx,
+                          weekly: 50, weeklyReset: oldTime + 7 * 86_400, mtime: oldTime + idx)
+        }
+        writeSnapshot(in: trialSnapshots, name: hexName(9_999), receivedAt: now - 15,
+                      weekly: 73, weeklyReset: now + 86_400, session: 94, sessionReset: now + 3_600, mtime: now - 15)
+
+        let recovered = LocalQuota.readClaude(metric: .allModels, root: base, now: now)
+        reporter.equal("累积 321 份快照（>256）不再整目录熔断，准确读出最新 73% / 94%",
+                       values(recovered), ["All models=73%", "Current session=94%"])
+
+        // 2) 安全门禁不退化：过宽权限文件（0644）、符号链接、超 4KB 文件、非 64 位小写 hex 文件名均被忽略。
+        writeSnapshot(in: trialSnapshots, name: hexName(10_001), receivedAt: now - 5,
+                      weekly: 12, weeklyReset: now + 86_400, mtime: now - 5, mode: 0o644)
+        let secretTarget = base.appendingPathComponent("outside.json")
+        try? Data("{}".utf8).write(to: secretTarget)
+        _ = chmod(secretTarget.path, 0o600)
+        try? fm.createSymbolicLink(at: trialSnapshots.appendingPathComponent(hexName(10_002)), withDestinationURL: secretTarget)
+        let oversized = trialSnapshots.appendingPathComponent(hexName(10_003))
+        try? Data(repeating: 0x20, count: 5_000).write(to: oversized)
+        _ = chmod(oversized.path, 0o600)
+        writeSnapshot(in: trialSnapshots, name: "ABCDEF" + String(repeating: "0", count: 58) + ".json",
+                      receivedAt: now - 2, weekly: 11, weeklyReset: now + 86_400, mtime: now - 2)
+        writeSnapshot(in: trialSnapshots, name: ".temporary.tmp",
+                      receivedAt: now - 1, weekly: 10, weeklyReset: now + 86_400, mtime: now - 1)
+        reporter.equal("0644/符号链接/超 4KB/非小写 64-hex 文件均被拒绝，不影响合法读数",
+                       values(LocalQuota.readClaude(metric: .allModels, root: base, now: now)),
+                       ["All models=73%", "Current session=94%"])
+
+        // 3) Top-K 按 mtime 降序截取：maxRead=3 时只解码最新 3 份，老 mtime 即使写着更低百分比也不进入 Top-3。
+        let topKDir = base.appendingPathComponent("topk-snapshots", isDirectory: true)
+        _ = makePrivateDir(topKDir)
+        let commonReset = now + 86_400
+        // mtime 较老的一份（排第 5），故意写极低剩余 20%，验证不会进入 Top-3。
+        writeSnapshot(in: topKDir, name: hexName(1), receivedAt: now - 500, weekly: 20, weeklyReset: commonReset, mtime: now - 500)
+        writeSnapshot(in: topKDir, name: hexName(2), receivedAt: now - 400, weekly: 25, weeklyReset: commonReset, mtime: now - 400)
+        // 最新 3 份：剩余分别为 80%、61%、75% → Top-3 内应选出消耗最深的 61%。
+        writeSnapshot(in: topKDir, name: hexName(3), receivedAt: now - 300, weekly: 80, weeklyReset: commonReset, mtime: now - 300)
+        writeSnapshot(in: topKDir, name: hexName(4), receivedAt: now - 200, weekly: 61, weeklyReset: commonReset, mtime: now - 200)
+        writeSnapshot(in: topKDir, name: hexName(5), receivedAt: now - 100, weekly: 75, weeklyReset: commonReset, mtime: now - 100)
+        let top3 = LocalQuota.readClaudeSnapshots(in: topKDir, maxRead: 3, maxEntries: 100)
+        reporter.equal("maxRead=3 精确只解码 mtime 最新的 3 份合法快照", top3.count, 3)
+        reporter.equal("Top-3 快照交由 claudeCard 选出其中最深的 61%（不混入第 4/5 名）",
+                       values(LocalQuota.claudeCard(from: top3, now: now, metric: .allModels)), ["All models=61%"])
+
+        // 4) 有界枚举护栏：maxEntries=2 时扫满 2 个非 ./.. 项即停止，不会整目录清空崩溃。
+        let bounded = LocalQuota.readClaudeSnapshots(in: topKDir, maxRead: 10, maxEntries: 2)
+        reporter.check("达到 maxEntries 扫描上界时有界停止并返回已扫候选（1..2 份）", (1...2).contains(bounded.count))
+
+        // 5) 多候选目录回退：ClaudeStatusline 仅有已过期快照时，不短路阻断 NoBrowserTrial-20261202 的有效快照。
+        let primaryDir = base
+            .appendingPathComponent("ClaudeStatusline", isDirectory: true)
+            .appendingPathComponent("snapshots", isDirectory: true)
+        _ = makePrivateDir(base.appendingPathComponent("ClaudeStatusline", isDirectory: true))
+        _ = makePrivateDir(primaryDir)
+        writeSnapshot(in: primaryDir, name: hexName(8_888), receivedAt: oldTime,
+                      weekly: 15, weeklyReset: oldTime + 86_400, mtime: oldTime)
+        reporter.equal("前一候选目录仅含过期快照时不短路，自动回退读出下一目录有效快照",
+                       values(LocalQuota.readClaude(metric: .allModels, root: base, now: now)),
+                       ["All models=73%", "Current session=94%"])
+
+        // 6) 目录自身权限过宽（0755）时拒绝读取。
+        _ = chmod(trialSnapshots.path, 0o755)
+        reporter.check("snapshots 目录权限含组/他用户位（0755）时整目录拒绝读取",
+                       LocalQuota.readClaude(metric: .allModels, root: base, now: now) == nil)
     }
 
     // MARK: 模块 2：凭据来源
