@@ -270,7 +270,8 @@ enum LocalQuota {
     /// 既严格限制单次磁盘 I/O 与 JSON 解析上界，又不再因历史快照堆积而自我熔断。
     static let maxReadSnapshots = 128
     /// 单次扫描 `snapshots` 目录最多枚举的非 `.`/`..` 目录项数（防极端异常目录阻塞刷新线程；
-    /// 达到上限时停止继续枚举并就已有候选做 Top-K 选择，绝不整目录清空）。
+    /// 达到上限或 `readdir` 提前结束时按当前枚举顺序停止继续扫描，仅就已通过校验的候选做 Top-K 选择，
+    /// 不保证覆盖未扫到的目录尾部项，但绝不整目录清空崩溃）。
     static let maxSnapshotDirectoryEntries = 65_536
 
     private static var defaultSupportRoot: URL {
@@ -278,9 +279,27 @@ enum LocalQuota {
             .appendingPathComponent("Library/Application Support/AIQuotaBar", isDirectory: true)
     }
 
+    /// 判断快照列表中是否含有仍在当前重置周期内的有效窗口读数（与 `claudeCard` 的单窗口有效性与周期起点约束一致）。
+    private static func hasLiveClaudeReading(_ receipts: [LocalQuotaEnvelope], now: Int) -> Bool {
+        receipts.contains { receipt in
+            guard receipt.validReceipt(source: "claude-code-statusline", freshness: "unverified", now: now) else {
+                return false
+            }
+            return passiveSpecs.contains { spec in
+                guard let value = receipt.windows[spec.key]?.value(now: now, maximumAhead: spec.period + clockSkew) else {
+                    return false
+                }
+                return receipt.receivedAt >= value.reset - spec.period - clockSkew
+            }
+        }
+    }
+
     /// 从已启用的本机状态栏快照目录读取 Claude 被动额度卡片。
-    /// - 候选目录按 `ClaudeStatusline` → `NoBrowserTrial-20261202` 依次尝试；若前一目录仅含已过期旧快照
-    ///   （`claudeCard` 返回 `nil`），继续回退检查下一目录，不提前短路返回 `nil`。
+    /// - 候选目录按 `ClaudeStatusline` → `NoBrowserTrial-20261202` 依次尝试：
+    ///   - 若当前目录产出有效卡片则立即返回；
+    ///   - 若 `claudeCard` 返回 `nil` 但该目录内存在未过期的有效窗口读数，说明触发了双账号冲突等主动拒绝保护，
+    ///     此时立即返回 `nil`（显示不可用），**绝不用后备目录的旧快照绕过防串号保护**；
+    ///   - 仅当当前目录不存在、无合法快照或所含快照全部已跨过重置周期过期时，才继续检查下一后备目录。
     /// - `root` / `now` / `maxRead` / `maxEntries` 默认指向生产环境，测试可注入合成临时目录与可控时钟。
     static func readClaude(metric: ClaudeStatusMetric,
                            root: URL = defaultSupportRoot,
@@ -291,33 +310,37 @@ enum LocalQuota {
         // not read settings or install a wrapper for a new user automatically.
         for name in ["ClaudeStatusline", "NoBrowserTrial-20261202"] {
             let parent = root.appendingPathComponent(name, isDirectory: true)
-            guard privateDirectory(parent) else { continue }
-            let folder = parent.appendingPathComponent("snapshots", isDirectory: true)
-            let receipts = readClaudeSnapshots(in: folder, maxRead: maxRead, maxEntries: maxEntries)
+            let parentFD = openPrivateDirectory(at: parent.path, expectedUID: getuid())
+            guard parentFD >= 0 else { continue }
+            let childFD = openPrivateSubdirectory(in: parentFD, name: "snapshots", expectedUID: getuid())
+            close(parentFD)
+            guard childFD >= 0 else { continue }
+            let receipts = readClaudeSnapshots(takingDirectoryFD: childFD, maxRead: maxRead, maxEntries: maxEntries)
             if let card = claudeCard(from: receipts, now: now, metric: metric) { return card }
+            if hasLiveClaudeReading(receipts, now: now) { return nil }
         }
         return nil
     }
 
-    /// 有界、零 TOCTOU 地读取单个 `snapshots` 目录中按 `mtime` 最新的至多 `maxRead` 份合法快照：
-    /// 1. 以 `O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC` 打开目录描述符并 `fstat` 核验当前用户私有目录（`0700`）；
-    /// 2. 经 `fdopendir` 流式 `readdir` 枚举至多 `maxEntries` 个目录项，仅保留 64 位小写十六进制 `.json` 文件名；
-    /// 3. 用 `fstatat(..., AT_SYMLINK_NOFOLLOW)` 在同一目录 inode 下核验普通文件、当前用户属主、无组/他用户权限及 `1...4096` 字节；
-    /// 4. 按 `(st_mtimespec.tv_sec, st_mtimespec.tv_nsec)` 降序（同时间戳按文件名升序确定性兜底）取前 `maxRead` 份；
-    /// 5. 用 `openat` + `O_NOFOLLOW` 打开并二次 `fstat` 核验后解码为 `LocalQuotaEnvelope`。全程纯只读，不删除用户磁盘文件。
+    /// 打开单个 `snapshots` 目录并有界读取按 `mtime` 最新的至多 `maxRead` 份合法快照（便捷入口，供测试与单目录调用）。
     static func readClaudeSnapshots(in folder: URL,
                                     maxRead: Int = maxReadSnapshots,
                                     maxEntries: Int = maxSnapshotDirectoryEntries) -> [LocalQuotaEnvelope] {
-        guard maxRead > 0, maxEntries > 0 else { return [] }
-        let rawFD = open(folder.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let rawFD = openPrivateDirectory(at: folder.path, expectedUID: getuid())
         guard rawFD >= 0 else { return [] }
-        var dirInfo = stat()
+        return readClaudeSnapshots(takingDirectoryFD: rawFD, maxRead: maxRead, maxEntries: maxEntries)
+    }
+
+    /// 基于已锁定的私有目录描述符（接管 `rawFD` 关闭责任）有界读取最新 `maxRead` 份快照，降低路径重解析 TOCTOU 风险：
+    /// 1. 经 `fdopendir` 流式 `readdir` 枚举至多 `maxEntries` 个非 `.`/`..` 目录项，仅保留 64 位小写十六进制 `.json` 文件名；
+    /// 2. 用 `fstatat(..., AT_SYMLINK_NOFOLLOW)` 在同一目录 inode 下核验普通文件、当前用户属主、无组/他用户权限及 `1...4096` 字节；
+    /// 3. 按 `(st_mtimespec.tv_sec, st_mtimespec.tv_nsec)` 降序（同时间戳按文件名升序确定性兜底）取前 `maxRead` 份；
+    /// 4. 用 `openat` + `O_NOFOLLOW` 打开并二次 `fstat` 核验后解码为 `LocalQuotaEnvelope`。全程纯只读，不删除用户磁盘文件。
+    private static func readClaudeSnapshots(takingDirectoryFD rawFD: Int32,
+                                            maxRead: Int,
+                                            maxEntries: Int) -> [LocalQuotaEnvelope] {
         let uid = getuid()
-        guard fstat(rawFD, &dirInfo) == 0,
-              dirInfo.st_uid == uid,
-              dirInfo.st_mode & 0o170000 == 0o040000,
-              dirInfo.st_mode & 0o077 == 0,
-              let dir = fdopendir(rawFD) else {
+        guard maxRead > 0, maxEntries > 0, let dir = fdopendir(rawFD) else {
             close(rawFD)
             return []
         }
@@ -361,6 +384,34 @@ enum LocalQuota {
         return candidates.prefix(maxRead).compactMap { readSnapshot(in: dfd, name: $0.name, expectedUID: uid) }
     }
 
+    private static func openPrivateDirectory(at path: String, expectedUID: uid_t) -> Int32 {
+        let fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return -1 }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              info.st_uid == expectedUID,
+              info.st_mode & 0o170000 == 0o040000,
+              info.st_mode & 0o077 == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
+    private static func openPrivateSubdirectory(in parentFD: Int32, name: String, expectedUID: uid_t) -> Int32 {
+        let fd = openat(parentFD, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { return -1 }
+        var info = stat()
+        guard fstat(fd, &info) == 0,
+              info.st_uid == expectedUID,
+              info.st_mode & 0o170000 == 0o040000,
+              info.st_mode & 0o077 == 0 else {
+            close(fd)
+            return -1
+        }
+        return fd
+    }
+
     /// 双通道入口（collector、一键检测、`--local-quota-diagnostics` 共用）：
     /// 开关关闭时只读被动通道，**不触碰凭据与网络**；开启时同时取主动卡片与被动卡片并择优融合。
     /// `enabled` / `client` / `passive` 可注入，供离线自测使用；注入 `passive` 时完全不读真实快照目录。
@@ -398,12 +449,6 @@ enum LocalQuota {
         if activeReset.timeIntervalSince(passiveReset) > 60 { return active }
         if passiveReset.timeIntervalSince(activeReset) > 60 { return passive }
         return p.percent + 0.0001 < a.percent ? passive : active
-    }
-
-    private static func privateDirectory(_ url: URL) -> Bool {
-        var info = stat()
-        return lstat(url.path, &info) == 0 && info.st_uid == getuid() && info.st_mode & 0o170000 == 0o040000 &&
-            info.st_mode & 0o077 == 0
     }
 
     private static func isSnapshotName(_ name: String) -> Bool {
