@@ -1,4 +1,4 @@
-# TokenViewer v1.1.1
+# TokenViewer v1.1.2
 
 TokenViewer（原 AIQuotaBar）是免费的开源 macOS 菜单栏工具。它把 AI 工具的订阅额度、本机 Token 用量和钱包余额分开显示，不必在多个客户端里反复打开额度页。
 

@@ -22,9 +22,9 @@ The screenshots use synthetic demo data, not real account usage.
 
 ## Download and install
 
-**1.1.1 (build 53)** is the current stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.1); it is not distributed through the Mac App Store. The first stable release was 1.0.0 (build 50).
+**1.1.2 (build 54)** is the current stable release. Download it from [GitHub Releases](https://github.com/jixuan-skylake/TokenViewer/releases/tag/v1.1.2); it is not distributed through the Mac App Store. The first stable release was 1.0.0 (build 50).
 
-Version 1.1.1 includes English and Simplified Chinese. Choose a language in Settings or follow the system language; quit and reopen TokenViewer to apply the change.
+Version 1.1.2 includes English and Simplified Chinese. Choose a language in Settings or follow the system language; quit and reopen TokenViewer to apply the change.
 
 - The installer supports **Apple Silicon (arm64)** only. **macOS 13.0** is the deployment target, not a claim of testing on every supported macOS version. There is no Intel or Universal installer.
 - Download the DMG and `SHA256SUMS` from the same release. Put them in the same directory and run:
